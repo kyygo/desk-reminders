@@ -1,0 +1,91 @@
+export type ViewMode = "widget" | "full";
+export type PinMode = "desktop" | "normal" | "top";
+export type ThemeMode = "light" | "dark" | "system";
+export type SmartFilter = "today" | "scheduled" | "all" | "flagged" | "completed";
+
+export type ActiveSelection =
+  | { type: "smart"; id: SmartFilter }
+  | { type: "list"; id: string };
+
+export interface ReminderList {
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+  createdAt: number;
+}
+
+export interface ReminderTask {
+  id: string;
+  listId: string;
+  title: string;
+  notes: string;
+  completed: boolean;
+  completedAt: number | null;
+  dueDate: string | null; // YYYY-MM-DD
+  dueTime: string | null; // HH:mm
+  flagged: boolean;
+  priority: 0 | 1 | 2 | 3;
+  order: number;
+  createdAt: number;
+  notified: boolean;
+}
+
+export interface WindowBounds {
+  width: number;
+  height: number;
+}
+
+export interface AppSettings {
+  viewMode: ViewMode;
+  pinMode: PinMode;
+  theme: ThemeMode;
+  opacity: number;
+  globalShortcut: string;
+  soundEnabled: boolean;
+  showCompleted: boolean;
+  widgetBounds: WindowBounds;
+  fullBounds: WindowBounds;
+}
+
+export interface StoreData {
+  lists: ReminderList[];
+  tasks: ReminderTask[];
+  settings: AppSettings;
+}
+
+export const APPLE_COLORS = [
+  { name: "海蓝", value: "#007AFF" },
+  { name: "珊瑚红", value: "#FF3B30" },
+  { name: "活力橙", value: "#FF9500" },
+  { name: "琥珀黄", value: "#EAB308" },
+  { name: "翡翠绿", value: "#34C759" },
+  { name: "青碧", value: "#30B0C7" },
+  { name: "靛蓝", value: "#5856D6" },
+  { name: "优雅紫", value: "#AF52DE" },
+  { name: "樱花粉", value: "#FF2D55" },
+] as const;
+
+export const LIST_ICONS = [
+  "list",
+  "briefcase",
+  "home",
+  "sparkles",
+  "shopping-bag",
+  "book-open",
+  "code",
+  "heart",
+  "star",
+  "target",
+  "graduation-cap",
+  "music",
+  "plane",
+  "coffee",
+] as const;
+
+export const SHORTCUT_PRESETS = [
+  { label: "Alt + Q", value: "Alt+Q" },
+  { label: "Ctrl + Shift + T", value: "Ctrl+Shift+T" },
+  { label: "Alt + Shift + Space", value: "Alt+Shift+Space" },
+  { label: "Ctrl + Alt + N", value: "Ctrl+Alt+N" },
+] as const;

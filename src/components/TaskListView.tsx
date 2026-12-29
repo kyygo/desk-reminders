@@ -1,0 +1,463 @@
+import { useMemo, useRef, useState } from "react";
+import {
+  Calendar,
+  CheckCheck,
+  Eye,
+  EyeOff,
+  Flag,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  getChineseWeekdayToday,
+  getTodayISO,
+  getTomorrowISO,
+  isDueTodayOrOverdue,
+  isOverdue,
+} from "../lib/dateUtils";
+import type {
+  ActiveSelection,
+  ReminderList,
+  ReminderTask,
+} from "../types/todo";
+import { TaskItem } from "./TaskItem";
+
+interface TaskListViewProps {
+  lists: ReminderList[];
+  tasks: ReminderTask[];
+  selection: ActiveSelection;
+  searchQuery: string;
+  showCompleted: boolean;
+  onToggleShowCompleted: () => void;
+  onClearCompleted: () => void;
+  isDark: boolean;
+  pendingCompleteIds: Set<string>;
+  onAddTask: (input: {
+    title: string;
+    dueDate?: string | null;
+    flagged?: boolean;
+    listId?: string;
+  }) => void;
+  onToggleComplete: (taskId: string) => void;
+  onUpdateTask: (taskId: string, patch: Partial<ReminderTask>) => void;
+  onDeleteTask: (taskId: string) => void;
+  onReorderTasks: (draggedId: string, targetId: string) => void;
+}
+
+interface TaskGroup {
+  key: string;
+  label: string;
+  color?: string;
+  items: ReminderTask[];
+}
+
+export function TaskListView({
+  lists,
+  tasks,
+  selection,
+  searchQuery,
+  showCompleted,
+  onToggleShowCompleted,
+  onClearCompleted,
+  isDark,
+  pendingCompleteIds,
+  onAddTask,
+  onToggleComplete,
+  onUpdateTask,
+  onDeleteTask,
+  onReorderTasks,
+}: TaskListViewProps) {
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [newTitle, setNewTitle] = useState("");
+  const [quickToday, setQuickToday] = useState(false);
+  const [quickFlag, setQuickFlag] = useState(false);
+  const draggedIdRef = useRef<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const listMap = useMemo(() => {
+    const m = new Map<string, ReminderList>();
+    lists.forEach((l) => m.set(l.id, l));
+    return m;
+  }, [lists]);
+
+  const headerInfo = useMemo(() => {
+    if (searchQuery.trim()) {
+      return {
+        title: `搜索「${searchQuery.trim()}」`,
+        subtitle: "匹配所有清单中的待办",
+        color: "#007AFF",
+      };
+    }
+    if (selection.type === "list") {
+      const l = listMap.get(selection.id);
+      return {
+        title: l?.name || "提醒事项",
+        subtitle: "",
+        color: l?.color || "#007AFF",
+      };
+    }
+    switch (selection.id) {
+      case "today":
+        return {
+          title: "今天",
+          subtitle: getChineseWeekdayToday(),
+          color: "#007AFF",
+        };
+      case "scheduled":
+        return { title: "计划", subtitle: "按截止日期排期", color: "#FF3B30" };
+      case "flagged":
+        return { title: "旗标", subtitle: "重点关注的待办", color: "#FF9500" };
+      case "completed":
+        return { title: "已完成", subtitle: "历史归档记录", color: "#34C759" };
+      case "all":
+      default:
+        return {
+          title: "全部",
+          subtitle: "按清单总览所有待办",
+          color: isDark ? "#E4E4E7" : "#27272A",
+        };
+    }
+  }, [isDark, listMap, searchQuery, selection]);
+
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const sorted = [...tasks].sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      return a.order - b.order;
+    });
+
+    if (q) {
+      return sorted.filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          t.notes.toLowerCase().includes(q)
+      );
+    }
+
+    if (selection.type === "smart" && selection.id === "completed") {
+      return sorted
+        .filter((t) => t.completed)
+        .sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+    }
+
+    return sorted.filter((t) => {
+      if (t.completed && !showCompleted) return false;
+      if (selection.type === "list") {
+        return t.listId === selection.id;
+      }
+      switch (selection.id) {
+        case "today":
+          return isDueTodayOrOverdue(t.dueDate);
+        case "scheduled":
+          return Boolean(t.dueDate);
+        case "flagged":
+          return t.flagged;
+        case "all":
+        default:
+          return true;
+      }
+    });
+  }, [searchQuery, selection, showCompleted, tasks]);
+
+  const groups = useMemo<TaskGroup[] | null>(() => {
+    if (searchQuery.trim()) return null;
+
+    if (selection.type === "smart" && selection.id === "scheduled") {
+      const today = getTodayISO();
+      const tomorrow = getTomorrowISO();
+      const overdueItems: ReminderTask[] = [];
+      const todayItems: ReminderTask[] = [];
+      const tomorrowItems: ReminderTask[] = [];
+      const laterItems: ReminderTask[] = [];
+
+      for (const t of filteredTasks) {
+        if (!t.dueDate) continue;
+        if (!t.completed && isOverdue(t.dueDate, t.dueTime) && t.dueDate < today) {
+          overdueItems.push(t);
+        } else if (t.dueDate === today) {
+          todayItems.push(t);
+        } else if (t.dueDate === tomorrow) {
+          tomorrowItems.push(t);
+        } else {
+          laterItems.push(t);
+        }
+      }
+
+      const res: TaskGroup[] = [];
+      if (overdueItems.length)
+        res.push({ key: "overdue", label: "已逾期", color: "#FF3B30", items: overdueItems });
+      if (todayItems.length)
+        res.push({ key: "today", label: "今天", color: "#007AFF", items: todayItems });
+      if (tomorrowItems.length)
+        res.push({ key: "tomorrow", label: "明天", items: tomorrowItems });
+      if (laterItems.length)
+        res.push({ key: "later", label: "后续日程", items: laterItems });
+      return res;
+    }
+
+    if (selection.type === "smart" && selection.id === "all") {
+      const res: TaskGroup[] = [];
+      for (const list of lists) {
+        const items = filteredTasks.filter((t) => t.listId === list.id);
+        if (items.length > 0) {
+          res.push({
+            key: list.id,
+            label: list.name,
+            color: list.color,
+            items,
+          });
+        }
+      }
+      return res;
+    }
+
+    return null;
+  }, [filteredTasks, lists, searchQuery, selection]);
+
+  const activeCount = filteredTasks.filter((t) => !t.completed).length;
+  const isCompletedView =
+    !searchQuery.trim() &&
+    selection.type === "smart" &&
+    selection.id === "completed";
+
+  const handleSubmitNew = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    onAddTask({
+      title: newTitle.trim(),
+      dueDate: quickToday ? getTodayISO() : undefined,
+      flagged: quickFlag ? true : undefined,
+    });
+    setNewTitle("");
+    setQuickToday(false);
+    setQuickFlag(false);
+  };
+
+  const renderTask = (task: ReminderTask, showListTag: boolean) => (
+    <TaskItem
+      key={task.id}
+      task={task}
+      list={listMap.get(task.listId)}
+      allLists={lists}
+      accentColor={headerInfo.color}
+      isDark={isDark}
+      isPendingComplete={pendingCompleteIds.has(task.id)}
+      showListTag={showListTag}
+      expanded={expandedTaskId === task.id}
+      onToggleExpand={() =>
+        setExpandedTaskId((cur) => (cur === task.id ? null : task.id))
+      }
+      onToggleComplete={() => onToggleComplete(task.id)}
+      onUpdate={(patch) => onUpdateTask(task.id, patch)}
+      onDelete={() => onDeleteTask(task.id)}
+      onDragStart={(id) => {
+        draggedIdRef.current = id;
+      }}
+      onDragOverTask={(targetId) => {
+        if (draggedIdRef.current) {
+          onReorderTasks(draggedIdRef.current, targetId);
+        }
+      }}
+      onDragEnd={() => {
+        draggedIdRef.current = null;
+      }}
+    />
+  );
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      {/* Apple Big Header */}
+      <div className="px-5 pt-1 pb-2.5 flex items-end justify-between gap-2 shrink-0">
+        <div className="min-w-0">
+          <h1
+            className="text-[26px] font-bold tracking-tight leading-tight truncate"
+            style={{ color: headerInfo.color }}
+          >
+            {headerInfo.title}
+          </h1>
+          {headerInfo.subtitle && (
+            <p
+              className={`text-[12px] mt-0.5 ${
+                isDark ? "text-zinc-400" : "text-zinc-500"
+              }`}
+            >
+              {headerInfo.subtitle}
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isCompletedView ? (
+            filteredTasks.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearCompleted}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/12 transition-colors cursor-pointer"
+              >
+                <Trash2 size={12.5} />
+                清空已完成
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleShowCompleted}
+              title={showCompleted ? "隐藏已完成任务" : "显示已完成任务"}
+              className={`flex items-center gap-1 px-2 py-1 rounded-xl text-[11.5px] font-medium transition-colors cursor-pointer ${
+                isDark
+                  ? "text-zinc-400 hover:bg-white/8 hover:text-zinc-200"
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
+              }`}
+            >
+              {showCompleted ? <EyeOff size={12.5} /> : <Eye size={12.5} />}
+              {showCompleted ? "隐藏已完成" : "显示已完成"}
+            </button>
+          )}
+
+          <span
+            className={`text-[26px] font-light tabular-nums leading-none ${
+              isDark ? "text-zinc-500" : "text-zinc-400"
+            }`}
+          >
+            {isCompletedView ? filteredTasks.length : activeCount}
+          </span>
+        </div>
+      </div>
+
+      {/* Scrollable Task Body */}
+      <div className="flex-1 overflow-y-auto px-3 pb-3">
+        {filteredTasks.length === 0 ? (
+          <div
+            onClick={() => inputRef.current?.focus()}
+            className="h-full min-h-[200px] flex flex-col items-center justify-center text-center px-6 cursor-text"
+          >
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-3 ${
+                isDark ? "bg-white/6 text-zinc-500" : "bg-black/[0.04] text-zinc-400"
+              }`}
+            >
+              <CheckCheck size={24} />
+            </div>
+            <p
+              className={`text-[13.5px] font-medium ${
+                isDark ? "text-zinc-400" : "text-zinc-500"
+              }`}
+            >
+              {isCompletedView
+                ? "暂无已完成的任务"
+                : searchQuery
+                ? "没有找到匹配的待办"
+                : "此刻清爽无待办"}
+            </p>
+            {!isCompletedView && !searchQuery && (
+              <p
+                className={`text-[11.5px] mt-1 ${
+                  isDark ? "text-zinc-500" : "text-zinc-400"
+                }`}
+              >
+                在下方输入内容按回车，或任意位置按全局快捷键速记
+              </p>
+            )}
+          </div>
+        ) : groups ? (
+          <div className="space-y-4">
+            {groups.map((group) => (
+              <div key={group.key}>
+                <div
+                  className="px-2.5 pb-1 text-[12px] font-bold tracking-tight flex items-center justify-between"
+                  style={{
+                    color:
+                      group.color || (isDark ? "#A1A1AA" : "#71717A"),
+                  }}
+                >
+                  <span>{group.label}</span>
+                  <span className="text-[11px] font-medium opacity-70 tabular-nums">
+                    {group.items.length}
+                  </span>
+                </div>
+                {group.items.map((t) =>
+                  renderTask(
+                    t,
+                    selection.type === "smart" && selection.id !== "all"
+                  )
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div>
+            {filteredTasks.map((t) =>
+              renderTask(t, selection.type === "smart" || Boolean(searchQuery))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Inline Quick Composer */}
+      {!isCompletedView && (
+        <form
+          onSubmit={handleSubmitNew}
+          className={`px-4 py-2.5 border-t shrink-0 ${
+            isDark ? "border-white/8" : "border-black/[0.06]"
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 px-3 py-2 rounded-2xl border transition-colors ${
+              isDark
+                ? "bg-white/[0.06] border-white/8 focus-within:border-[#007AFF]/70"
+                : "bg-black/[0.035] border-transparent focus-within:bg-white focus-within:border-[#007AFF]/50 focus-within:shadow-xs"
+            }`}
+          >
+            <Plus
+              size={16}
+              style={{ color: headerInfo.color }}
+              className="shrink-0"
+            />
+            <input
+              ref={inputRef}
+              type="text"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder={`添加到「${headerInfo.title}」… 按 Enter 创建`}
+              className={`flex-1 bg-transparent text-[13px] outline-none ${
+                isDark
+                  ? "text-zinc-100 placeholder:text-zinc-500"
+                  : "text-zinc-800 placeholder:text-zinc-400"
+              }`}
+            />
+
+            <button
+              type="button"
+              onClick={() => setQuickToday((v) => !v)}
+              title="设为今天到期"
+              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                quickToday
+                  ? "bg-[#007AFF] text-white"
+                  : isDark
+                  ? "text-zinc-400 hover:bg-white/10"
+                  : "text-zinc-400 hover:bg-black/6"
+              }`}
+            >
+              <Calendar size={12.5} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setQuickFlag((v) => !v)}
+              title="添加旗标"
+              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                quickFlag
+                  ? "bg-[#FF9500] text-white"
+                  : isDark
+                  ? "text-zinc-400 hover:bg-white/10"
+                  : "text-zinc-400 hover:bg-black/6"
+              }`}
+            >
+              <Flag size={12.5} />
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
