@@ -49,6 +49,8 @@ pub struct AppSettings {
     pub show_completed: bool,
     pub widget_bounds: WindowBounds,
     pub full_bounds: WindowBounds,
+    #[serde(default)]
+    pub pill_order: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +79,7 @@ impl Default for AppSettings {
                 width: 860.0,
                 height: 590.0,
             },
+            pill_order: Vec::new(),
         }
     }
 }

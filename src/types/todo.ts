@@ -1,7 +1,13 @@
 export type ViewMode = "widget" | "full";
 export type PinMode = "desktop" | "normal" | "top";
 export type ThemeMode = "light" | "dark" | "system";
-export type SmartFilter = "today" | "scheduled" | "all" | "flagged" | "completed";
+export type SmartFilter =
+  | "today"
+  | "scheduled"
+  | "calendar"
+  | "all"
+  | "flagged"
+  | "completed";
 
 export type ActiveSelection =
   | { type: "smart"; id: SmartFilter }
@@ -46,6 +52,7 @@ export interface AppSettings {
   showCompleted: boolean;
   widgetBounds: WindowBounds;
   fullBounds: WindowBounds;
+  pillOrder?: string[];
 }
 
 export interface StoreData {

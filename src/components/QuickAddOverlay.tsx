@@ -216,6 +216,29 @@ export function QuickAddOverlay() {
               明天
             </button>
 
+            {/* Custom Date Picker */}
+            <label
+              title="选择任意日期"
+              className={`h-7 px-2 rounded-lg text-[11.5px] flex items-center gap-1 border cursor-pointer ${
+                dueDate && dueDate !== today && dueDate !== tomorrow
+                  ? "bg-[#5856D6] border-[#5856D6] text-white"
+                  : isDark
+                  ? "bg-white/6 border-white/10 text-zinc-300"
+                  : "bg-white border-black/8 text-zinc-600"
+              }`}
+            >
+              <input
+                type="date"
+                value={dueDate || ""}
+                onChange={(e) => setDueDate(e.target.value || null)}
+                className={`bg-transparent outline-none text-[11px] w-[96px] cursor-pointer ${
+                  isDark || (dueDate && dueDate !== today && dueDate !== tomorrow)
+                    ? "[color-scheme:dark]"
+                    : ""
+                }`}
+              />
+            </label>
+
             {/* Optional reminder time */}
             <label
               className={`h-7 px-2 rounded-lg text-[11.5px] flex items-center gap-1 border ${

@@ -53,6 +53,7 @@ function createFallbackStore(): StoreData {
       showCompleted: false,
       widgetBounds: { width: 368, height: 540 },
       fullBounds: { width: 860, height: 590 },
+      pillOrder: [],
     },
   };
 }
@@ -68,6 +69,7 @@ export function useRemindersStore() {
     type: "smart",
     id: "today",
   });
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
   const [searchQuery, setSearchQuery] = useState("");
   const [pendingCompleteIds, setPendingCompleteIds] = useState<Set<string>>(
     () => new Set()
@@ -84,6 +86,7 @@ export function useRemindersStore() {
   const toastTimerRef = useRef<number | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const storeRef = useRef<StoreData | null>(null);
+  const hydratedFromBackendRef = useRef<boolean>(false);
   storeRef.current = store;
 
   const showBanner = useCallback((msg: string) => {
@@ -108,14 +111,25 @@ export function useRemindersStore() {
 
     async function init() {
       if (api.isTauriEnv()) {
-        try {
-          const data = await api.loadStore();
-          if (mounted) setStore(data);
-        } catch {
-          if (mounted) setStore(createFallbackStore());
+        // Retry loading from Rust backend so transient startup timing never overwrites real user data
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          try {
+            const data = await api.loadStore();
+            if (mounted) {
+              hydratedFromBackendRef.current = true;
+              setStore(data);
+            }
+            break;
+          } catch (err) {
+            console.warn(`loadStore attempt ${attempt + 1} failed:`, err);
+            await new Promise((r) => window.setTimeout(r, 100));
+          }
         }
         unlistenStore = await api.onStoreUpdated((updated) => {
-          if (mounted) setStore(updated);
+          if (mounted) {
+            hydratedFromBackendRef.current = true;
+            setStore(updated);
+          }
         });
         unlistenReminder = await api.onReminderTriggered((title) => {
           if (!mounted) return;
@@ -152,6 +166,9 @@ export function useRemindersStore() {
       if (!prev) return prev;
       const next = updater(prev);
       if (api.isTauriEnv()) {
+        if (!hydratedFromBackendRef.current) {
+          return prev;
+        }
         api.saveStore(next).catch((err) => {
           console.error("saveStore failed:", err);
         });
@@ -172,7 +189,15 @@ export function useRemindersStore() {
   // Smart counts
   const counts = useMemo(() => {
     if (!store) {
-      return { today: 0, scheduled: 0, all: 0, flagged: 0, completed: 0, byList: {} as Record<string, number> };
+      return {
+        today: 0,
+        scheduled: 0,
+        all: 0,
+        flagged: 0,
+        completed: 0,
+        byList: {} as Record<string, number>,
+        byDate: {} as Record<string, number>,
+      };
     }
     let today = 0;
     let scheduled = 0;
@@ -180,6 +205,7 @@ export function useRemindersStore() {
     let flagged = 0;
     let completed = 0;
     const byList: Record<string, number> = {};
+    const byDate: Record<string, number> = {};
 
     for (const task of store.tasks) {
       if (task.completed) {
@@ -188,12 +214,15 @@ export function useRemindersStore() {
       }
       all += 1;
       byList[task.listId] = (byList[task.listId] || 0) + 1;
+      if (task.dueDate) {
+        scheduled += 1;
+        byDate[task.dueDate] = (byDate[task.dueDate] || 0) + 1;
+      }
       if (isDueTodayOrOverdue(task.dueDate)) today += 1;
-      if (task.dueDate) scheduled += 1;
       if (task.flagged) flagged += 1;
     }
 
-    return { today, scheduled, all, flagged, completed, byList };
+    return { today, scheduled, all, flagged, completed, byList, byDate };
   }, [store]);
 
   // Add task
@@ -223,6 +252,8 @@ export function useRemindersStore() {
         if (input.dueDate === undefined && selection.type === "smart") {
           if (selection.id === "today" || selection.id === "scheduled") {
             dueDate = getTodayISO();
+          } else if (selection.id === "calendar") {
+            dueDate = selectedDate;
           }
         }
         if (input.flagged === undefined && selection.type === "smart" && selection.id === "flagged") {
@@ -252,7 +283,7 @@ export function useRemindersStore() {
         };
       });
     },
-    [persistStore, selection]
+    [persistStore, selectedDate, selection]
   );
 
   // Update task
@@ -517,6 +548,8 @@ export function useRemindersStore() {
     isDark,
     selection,
     setSelection,
+    selectedDate,
+    setSelectedDate,
     searchQuery,
     setSearchQuery,
     counts,

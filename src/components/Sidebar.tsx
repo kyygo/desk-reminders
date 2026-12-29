@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Calendar,
   CalendarClock,
+  CalendarDays,
   CheckCircle2,
   Flag,
   Inbox,
@@ -10,6 +11,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { formatShortDateLabel } from "../lib/dateUtils";
 import type { ActiveSelection, ReminderList, SmartFilter } from "../types/todo";
 import { IconGlyph } from "./IconGlyph";
 
@@ -17,6 +19,7 @@ interface SidebarProps {
   lists: ReminderList[];
   selection: ActiveSelection;
   onSelect: (sel: ActiveSelection) => void;
+  selectedDate: string;
   counts: {
     today: number;
     scheduled: number;
@@ -24,6 +27,7 @@ interface SidebarProps {
     flagged: number;
     completed: number;
     byList: Record<string, number>;
+    byDate: Record<string, number>;
   };
   searchQuery: string;
   onSearchChange: (q: string) => void;
@@ -38,6 +42,7 @@ export function Sidebar({
   lists,
   selection,
   onSelect,
+  selectedDate,
   counts,
   searchQuery,
   onSearchChange,
@@ -193,49 +198,107 @@ export function Sidebar({
           })}
         </div>
 
-        {/* Completed Smart Row */}
-        <button
-          type="button"
-          onClick={() => {
-            onSearchChange("");
-            onSelect({ type: "smart", id: "completed" });
-          }}
-          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors cursor-pointer ${
-            !searchQuery &&
-            selection.type === "smart" &&
-            selection.id === "completed"
-              ? "bg-[#34C759] text-white shadow-sm"
-              : isDark
-              ? "text-zinc-300 hover:bg-white/8"
-              : "text-zinc-700 hover:bg-black/[0.05]"
-          }`}
-        >
-          <span className="flex items-center gap-2.5">
-            <span
-              className="w-6 h-6 rounded-full flex items-center justify-center"
-              style={{
-                backgroundColor:
+        {/* Calendar & Completed Smart Rows */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              onSearchChange("");
+              onSelect({ type: "smart", id: "calendar" });
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors cursor-pointer ${
+              !searchQuery &&
+              selection.type === "smart" &&
+              selection.id === "calendar"
+                ? "bg-[#5856D6] text-white shadow-sm"
+                : isDark
+                ? "text-zinc-300 hover:bg-white/8"
+                : "text-zinc-700 hover:bg-black/[0.05]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "calendar"
+                      ? "#FFFFFF"
+                      : "#5856D6",
+                  color:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "calendar"
+                      ? "#5856D6"
+                      : "#FFFFFF",
+                }}
+              >
+                <CalendarDays size={13} strokeWidth={2.3} />
+              </span>
+              <span className="truncate">按日期</span>
+              <span
+                className={`text-[10.5px] px-1.5 py-0.5 rounded-md tabular-nums ${
                   !searchQuery &&
                   selection.type === "smart" &&
-                  selection.id === "completed"
-                    ? "#FFFFFF"
-                    : "#34C759",
-                color:
-                  !searchQuery &&
-                  selection.type === "smart" &&
-                  selection.id === "completed"
-                    ? "#34C759"
-                    : "#FFFFFF",
-              }}
-            >
-              <CheckCircle2 size={13} strokeWidth={2.3} />
+                  selection.id === "calendar"
+                    ? "bg-white/20 text-white"
+                    : isDark
+                    ? "bg-white/8 text-zinc-400"
+                    : "bg-black/[0.05] text-zinc-500"
+                }`}
+              >
+                {formatShortDateLabel(selectedDate)}
+              </span>
             </span>
-            已完成
-          </span>
-          <span className="text-[12px] opacity-75 tabular-nums">
-            {counts.completed}
-          </span>
-        </button>
+            <span className="text-[12px] opacity-75 tabular-nums">
+              {counts.byDate[selectedDate] || 0}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSearchChange("");
+              onSelect({ type: "smart", id: "completed" });
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors cursor-pointer ${
+              !searchQuery &&
+              selection.type === "smart" &&
+              selection.id === "completed"
+                ? "bg-[#34C759] text-white shadow-sm"
+                : isDark
+                ? "text-zinc-300 hover:bg-white/8"
+                : "text-zinc-700 hover:bg-black/[0.05]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <span
+                className="w-6 h-6 rounded-full flex items-center justify-center"
+                style={{
+                  backgroundColor:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "completed"
+                      ? "#FFFFFF"
+                      : "#34C759",
+                  color:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "completed"
+                      ? "#34C759"
+                      : "#FFFFFF",
+                }}
+              >
+                <CheckCircle2 size={13} strokeWidth={2.3} />
+              </span>
+              已完成
+            </span>
+            <span className="text-[12px] opacity-75 tabular-nums">
+              {counts.completed}
+            </span>
+          </button>
+        </div>
 
         {/* My Lists */}
         <div className="space-y-1">

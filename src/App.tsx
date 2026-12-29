@@ -16,6 +16,8 @@ export function App() {
     isDark,
     selection,
     setSelection,
+    selectedDate,
+    setSelectedDate,
     searchQuery,
     setSearchQuery,
     counts,
@@ -107,6 +109,10 @@ export function App() {
             tasks={tasks}
             selection={selection}
             onSelect={setSelection}
+            selectedDate={selectedDate}
+            onSelectDate={setSelectedDate}
+            pillOrder={settings.pillOrder ?? []}
+            onReorderPills={(pillOrder) => updateSettings({ pillOrder })}
             counts={counts}
             isDark={isDark}
             pendingCompleteIds={pendingCompleteIds}
@@ -122,6 +128,7 @@ export function App() {
               lists={lists}
               selection={selection}
               onSelect={setSelection}
+              selectedDate={selectedDate}
               counts={counts}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
@@ -142,6 +149,9 @@ export function App() {
               lists={lists}
               tasks={tasks}
               selection={selection}
+              selectedDate={selectedDate}
+              onSelectDate={setSelectedDate}
+              taskCountByDate={counts.byDate}
               searchQuery={searchQuery}
               showCompleted={settings.showCompleted}
               onToggleShowCompleted={() =>

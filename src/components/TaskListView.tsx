@@ -2,13 +2,19 @@ import { useMemo, useRef, useState } from "react";
 import {
   Calendar,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   Flag,
   Plus,
   Trash2,
+  X,
 } from "lucide-react";
 import {
+  formatChineseDateHeading,
+  formatDueBadge,
+  formatShortDateLabel,
   getChineseWeekdayToday,
   getTodayISO,
   getTomorrowISO,
@@ -20,12 +26,17 @@ import type {
   ReminderList,
   ReminderTask,
 } from "../types/todo";
+import { DatePickerPopover } from "./DatePickerPopover";
+import { MiniCalendar } from "./MiniCalendar";
 import { TaskItem } from "./TaskItem";
 
 interface TaskListViewProps {
   lists: ReminderList[];
   tasks: ReminderTask[];
   selection: ActiveSelection;
+  selectedDate: string;
+  onSelectDate: (iso: string) => void;
+  taskCountByDate: Record<string, number>;
   searchQuery: string;
   showCompleted: boolean;
   onToggleShowCompleted: () => void;
@@ -35,6 +46,7 @@ interface TaskListViewProps {
   onAddTask: (input: {
     title: string;
     dueDate?: string | null;
+    dueTime?: string | null;
     flagged?: boolean;
     listId?: string;
   }) => void;
@@ -55,6 +67,9 @@ export function TaskListView({
   lists,
   tasks,
   selection,
+  selectedDate,
+  onSelectDate,
+  taskCountByDate,
   searchQuery,
   showCompleted,
   onToggleShowCompleted,
@@ -69,7 +84,10 @@ export function TaskListView({
 }: TaskListViewProps) {
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
-  const [quickToday, setQuickToday] = useState(false);
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
+  const [pickedTime, setPickedTime] = useState<string | null>(null);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [calendarExpanded, setCalendarExpanded] = useState(true);
   const [quickFlag, setQuickFlag] = useState(false);
   const draggedIdRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -79,6 +97,11 @@ export function TaskListView({
     lists.forEach((l) => m.set(l.id, l));
     return m;
   }, [lists]);
+
+  const isCalendarView =
+    !searchQuery.trim() &&
+    selection.type === "smart" &&
+    selection.id === "calendar";
 
   const headerInfo = useMemo(() => {
     if (searchQuery.trim()) {
@@ -103,6 +126,14 @@ export function TaskListView({
           subtitle: getChineseWeekdayToday(),
           color: "#007AFF",
         };
+      case "calendar": {
+        const heading = formatChineseDateHeading(selectedDate);
+        return {
+          title: heading.title,
+          subtitle: heading.subtitle,
+          color: "#5856D6",
+        };
+      }
       case "scheduled":
         return { title: "计划", subtitle: "按截止日期排期", color: "#FF3B30" };
       case "flagged":
@@ -117,7 +148,7 @@ export function TaskListView({
           color: isDark ? "#E4E4E7" : "#27272A",
         };
     }
-  }, [isDark, listMap, searchQuery, selection]);
+  }, [isDark, listMap, searchQuery, selectedDate, selection]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -148,6 +179,8 @@ export function TaskListView({
       switch (selection.id) {
         case "today":
           return isDueTodayOrOverdue(t.dueDate);
+        case "calendar":
+          return t.dueDate === selectedDate;
         case "scheduled":
           return Boolean(t.dueDate);
         case "flagged":
@@ -157,7 +190,7 @@ export function TaskListView({
           return true;
       }
     });
-  }, [searchQuery, selection, showCompleted, tasks]);
+  }, [searchQuery, selectedDate, selection, showCompleted, tasks]);
 
   const groups = useMemo<TaskGroup[] | null>(() => {
     if (searchQuery.trim()) return null;
@@ -220,17 +253,28 @@ export function TaskListView({
     selection.type === "smart" &&
     selection.id === "completed";
 
+  const effectiveDateForComposer =
+    pickedDate ?? (isCalendarView ? selectedDate : null);
+
   const handleSubmitNew = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
     onAddTask({
       title: newTitle.trim(),
-      dueDate: quickToday ? getTodayISO() : undefined,
+      dueDate:
+        pickedDate !== null
+          ? pickedDate
+          : isCalendarView
+          ? selectedDate
+          : undefined,
+      dueTime: pickedTime,
       flagged: quickFlag ? true : undefined,
     });
     setNewTitle("");
-    setQuickToday(false);
+    setPickedDate(null);
+    setPickedTime(null);
     setQuickFlag(false);
+    setDatePickerOpen(false);
   };
 
   const renderTask = (task: ReminderTask, showListTag: boolean) => (
@@ -286,7 +330,22 @@ export function TaskListView({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isCalendarView && (
+            <button
+              type="button"
+              onClick={() => setCalendarExpanded((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded-xl text-[11.5px] font-medium transition-colors cursor-pointer ${
+                isDark
+                  ? "text-zinc-400 hover:bg-white/8 hover:text-zinc-200"
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
+              }`}
+            >
+              {calendarExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {calendarExpanded ? "收起月历" : "展开月历"}
+            </button>
+          )}
+
           {isCompletedView ? (
             filteredTasks.length > 0 && (
               <button
@@ -315,7 +374,7 @@ export function TaskListView({
           )}
 
           <span
-            className={`text-[26px] font-light tabular-nums leading-none ${
+            className={`text-[26px] font-light tabular-nums leading-none ml-1 ${
               isDark ? "text-zinc-500" : "text-zinc-400"
             }`}
           >
@@ -324,19 +383,43 @@ export function TaskListView({
         </div>
       </div>
 
+      {/* Interactive Month Calendar Card when in Calendar View */}
+      {isCalendarView && calendarExpanded && (
+        <div className="px-4 pb-2.5 shrink-0">
+          <div
+            className={`rounded-2xl border p-3 ${
+              isDark
+                ? "bg-white/[0.045] border-white/8"
+                : "bg-black/[0.025] border-black/[0.05]"
+            }`}
+          >
+            <MiniCalendar
+              selectedDate={selectedDate}
+              onSelectDate={(iso) => {
+                onSelectDate(iso);
+                setPickedDate(null);
+              }}
+              taskCountByDate={taskCountByDate}
+              isDark={isDark}
+              compact
+            />
+          </div>
+        </div>
+      )}
+
       {/* Scrollable Task Body */}
       <div className="flex-1 overflow-y-auto px-3 pb-3">
         {filteredTasks.length === 0 ? (
           <div
             onClick={() => inputRef.current?.focus()}
-            className="h-full min-h-[200px] flex flex-col items-center justify-center text-center px-6 cursor-text"
+            className="h-full min-h-[140px] flex flex-col items-center justify-center text-center px-6 cursor-text"
           >
             <div
-              className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-3 ${
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center mb-2.5 ${
                 isDark ? "bg-white/6 text-zinc-500" : "bg-black/[0.04] text-zinc-400"
               }`}
             >
-              <CheckCheck size={24} />
+              <CheckCheck size={22} />
             </div>
             <p
               className={`text-[13.5px] font-medium ${
@@ -347,6 +430,8 @@ export function TaskListView({
                 ? "暂无已完成的任务"
                 : searchQuery
                 ? "没有找到匹配的待办"
+                : isCalendarView
+                ? `${formatShortDateLabel(selectedDate)}暂无安排`
                 : "此刻清爽无待办"}
             </p>
             {!isCompletedView && !searchQuery && (
@@ -355,7 +440,9 @@ export function TaskListView({
                   isDark ? "text-zinc-500" : "text-zinc-400"
                 }`}
               >
-                在下方输入内容按回车，或任意位置按全局快捷键速记
+                {isCalendarView
+                  ? `直接在下方输入并回车，即可添加到「${formatShortDateLabel(selectedDate)}」`
+                  : "在下方输入内容按回车，点击右侧日历图标可指定任意日期"}
               </p>
             )}
           </div>
@@ -393,16 +480,16 @@ export function TaskListView({
         )}
       </div>
 
-      {/* Bottom Inline Quick Composer */}
+      {/* Bottom Inline Quick Composer with Full Date Picker */}
       {!isCompletedView && (
         <form
           onSubmit={handleSubmitNew}
-          className={`px-4 py-2.5 border-t shrink-0 ${
+          className={`relative px-4 py-2.5 border-t shrink-0 ${
             isDark ? "border-white/8" : "border-black/[0.06]"
           }`}
         >
           <div
-            className={`flex items-center gap-2 px-3 py-2 rounded-2xl border transition-colors ${
+            className={`relative flex items-center gap-2 px-3 py-2 rounded-2xl border transition-colors ${
               isDark
                 ? "bg-white/[0.06] border-white/8 focus-within:border-[#007AFF]/70"
                 : "bg-black/[0.035] border-transparent focus-within:bg-white focus-within:border-[#007AFF]/50 focus-within:shadow-xs"
@@ -418,24 +505,45 @@ export function TaskListView({
               type="text"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder={`添加到「${headerInfo.title}」… 按 Enter 创建`}
-              className={`flex-1 bg-transparent text-[13px] outline-none ${
+              placeholder={
+                isCalendarView
+                  ? `添加到「${formatShortDateLabel(selectedDate)}」… 按 Enter 创建`
+                  : `添加到「${headerInfo.title}」… 按 Enter 创建`
+              }
+              className={`flex-1 bg-transparent text-[13px] outline-none min-w-0 ${
                 isDark
                   ? "text-zinc-100 placeholder:text-zinc-500"
                   : "text-zinc-800 placeholder:text-zinc-400"
               }`}
             />
 
+            {/* Selected Date Pill */}
+            {(pickedDate || pickedTime) && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#007AFF]/14 text-[#007AFF] text-[11px] font-medium shrink-0 tabular-nums">
+                {formatDueBadge(pickedDate || selectedDate, pickedTime)}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickedDate(null);
+                    setPickedTime(null);
+                  }}
+                  className="hover:opacity-70 cursor-pointer"
+                >
+                  <X size={10.5} />
+                </button>
+              </span>
+            )}
+
             <button
               type="button"
-              onClick={() => setQuickToday((v) => !v)}
-              title="设为今天到期"
-              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                quickToday
+              onClick={() => setDatePickerOpen((v) => !v)}
+              title="选择任意到期日期与提醒时间"
+              className={`h-6 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                datePickerOpen || pickedDate || pickedTime
                   ? "bg-[#007AFF] text-white"
                   : isDark
                   ? "text-zinc-400 hover:bg-white/10"
-                  : "text-zinc-400 hover:bg-black/6"
+                  : "text-zinc-500 hover:bg-black/6"
               }`}
             >
               <Calendar size={12.5} />
@@ -445,7 +553,7 @@ export function TaskListView({
               type="button"
               onClick={() => setQuickFlag((v) => !v)}
               title="添加旗标"
-              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 quickFlag
                   ? "bg-[#FF9500] text-white"
                   : isDark
@@ -455,6 +563,22 @@ export function TaskListView({
             >
               <Flag size={12.5} />
             </button>
+
+            <DatePickerPopover
+              open={datePickerOpen}
+              onClose={() => setDatePickerOpen(false)}
+              selectedDate={effectiveDateForComposer}
+              selectedTime={pickedTime}
+              onChangeDate={(d) => {
+                setPickedDate(d);
+                if (d && isCalendarView) {
+                  onSelectDate(d);
+                }
+              }}
+              onChangeTime={setPickedTime}
+              taskCountByDate={taskCountByDate}
+              isDark={isDark}
+            />
           </div>
         </form>
       )}

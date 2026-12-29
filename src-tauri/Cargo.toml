@@ -1,6 +1,6 @@
 [package]
 name = "desk-reminders"
-version = "0.1.0"
+version = "0.2.0"
 description = "macOS-inspired desktop reminders widget and app for Windows"
 authors = ["DeskReminders"]
 edition = "2021"

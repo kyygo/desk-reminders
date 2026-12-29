@@ -486,8 +486,16 @@ pub fn run() {
             let initial_pin = initial_store.settings.pin_mode.clone();
             let initial_mode = initial_store.settings.view_mode.clone();
 
+            // Register AppState FIRST so frontend load_store() can never race with setup()
+            app.manage(AppState {
+                store: Mutex::new(initial_store.clone()),
+                data_path: data_path.clone(),
+            });
+
             // Apply initial window mode & desktop pin state
-            let _ = apply_view_mode_internal(&handle, &initial_mode, &mut initial_store);
+            if let Ok(mut guard) = app.state::<AppState>().store.lock() {
+                let _ = apply_view_mode_internal(&handle, &initial_mode, &mut guard);
+            }
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = win_desktop::apply_pin_mode(&main_win, &initial_pin);
                 let main_win_clone = main_win.clone();
@@ -513,13 +521,11 @@ pub fn run() {
             if register_shortcut(&handle, &initial_shortcut).is_err() {
                 if register_shortcut(&handle, "Ctrl+Shift+T").is_ok() {
                     initial_store.settings.global_shortcut = "Ctrl+Shift+T".to_string();
+                    if let Ok(mut guard) = app.state::<AppState>().store.lock() {
+                        guard.settings.global_shortcut = "Ctrl+Shift+T".to_string();
+                    }
                 }
             }
-
-            app.manage(AppState {
-                store: Mutex::new(initial_store),
-                data_path,
-            });
 
             setup_tray(&handle)?;
             spawn_reminder_checker(handle);
