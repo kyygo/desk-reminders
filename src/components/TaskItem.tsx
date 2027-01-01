@@ -5,6 +5,9 @@ import {
   Clock,
   Flag,
   Info,
+  Repeat2, Target,
+  ListChecks,
+  BellRing,
   Trash2,
   X,
 } from "lucide-react";
@@ -15,7 +18,8 @@ import {
   getTomorrowISO,
   isOverdue,
 } from "../lib/dateUtils";
-import type { ReminderList, ReminderTask } from "../types/todo";
+import { repeatLabels } from "../lib/repeat";
+import type { ReminderList, ReminderTask, RepeatRule } from "../types/todo";
 
 interface TaskItemProps {
   task: ReminderTask;
@@ -24,6 +28,8 @@ interface TaskItemProps {
   accentColor: string;
   isDark: boolean;
   compact?: boolean;
+  minimal?: boolean;
+  agenda?: boolean;
   isPendingComplete: boolean;
   showListTag?: boolean;
   expanded: boolean;
@@ -31,6 +37,8 @@ interface TaskItemProps {
   onToggleComplete: () => void;
   onUpdate: (patch: Partial<ReminderTask>) => void;
   onDelete: () => void;
+  onSkip: () => void;
+  onSnooze: (minutes: number) => void;
   onDragStart?: (taskId: string) => void;
   onDragOverTask?: (targetId: string) => void;
   onDragEnd?: () => void;
@@ -50,6 +58,8 @@ export function TaskItem({
   accentColor,
   isDark,
   compact = false,
+  minimal = false,
+  agenda = false,
   isPendingComplete,
   showListTag = false,
   expanded,
@@ -57,15 +67,28 @@ export function TaskItem({
   onToggleComplete,
   onUpdate,
   onDelete,
+  onSkip,
+  onSnooze,
   onDragStart,
   onDragOverTask,
   onDragEnd,
 }: TaskItemProps) {
   const [isDragOver, setIsDragOver] = useState(false);
 
+  const [stepText, setStepText] = useState("");
+  const steps = task.steps ?? [];
+  const finished = steps.filter(s => s.done).length;
+  const repeating = !!task.repeat && task.repeat !== "none";
+  const addStep = () => {
+    if (!stepText.trim()) return;
+    onUpdate({ steps: [...steps, { id: crypto.randomUUID(), title: stepText.trim(), done: false }] });
+    setStepText("");
+  };
   const checked = task.completed || isPendingComplete;
   const overdue = !checked && isOverdue(task.dueDate, task.dueTime);
-  const dueText = formatDueBadge(task.dueDate, task.dueTime);
+  const focused = task.focusDate === getTodayISO() && !task.completed;
+  const dueText = minimal && task.dueDate === getTodayISO() ? task.dueTime :
+    agenda && task.dueDate === getTodayISO() ? "" : formatDueBadge(task.dueDate, agenda ? null : task.dueTime);
   const ringColor = list?.color || accentColor || "#007AFF";
 
   const priorityBang =
@@ -79,7 +102,7 @@ export function TaskItem({
 
   return (
     <div
-      draggable={!expanded}
+      draggable={!expanded && !agenda}
       onDragStart={(e) => {
         e.dataTransfer.setData("text/plain", task.id);
         e.dataTransfer.effectAllowed = "move";
@@ -99,7 +122,7 @@ export function TaskItem({
         setIsDragOver(false);
         onDragEnd?.();
       }}
-      className={`group relative transition-all duration-200 ${
+      className={`group relative min-w-0 transition-all duration-200 ${
         isDragOver
           ? "border-t-2 border-t-[#007AFF]"
           : ""
@@ -120,6 +143,10 @@ export function TaskItem({
             : "hover:bg-black/[0.028]"
         }`}
       >
+        {agenda && <time className={"shrink-0 text-[11.5px] w-11 pt-0.5 tabular-nums font-semibold border-r " +
+          (overdue ? "text-red-500 border-red-500/30" : "text-blue-500 border-blue-500/30")}>
+          {task.dueTime || (task.dueDate ? "全天" : "待定")}
+        </time>}
         {/* Apple Circular Checkbox */}
         <button
           type="button"
@@ -146,6 +173,7 @@ export function TaskItem({
           onDoubleClick={onToggleExpand}
         >
           <div className="flex items-baseline gap-1.5">
+            {focused && <Target className="shrink-0 text-indigo-500 self-center" aria-label="今日专注" size={13}/>}
             {priorityBang && !checked && (
               <span
                 className="text-[12.5px] font-bold tracking-tight shrink-0"
@@ -169,7 +197,7 @@ export function TaskItem({
             </span>
           </div>
 
-          {task.notes && !expanded && (
+          {task.notes && !expanded && !minimal && (
             <p
               className={`mt-0.5 text-[11.5px] leading-snug line-clamp-1 ${
                 isDark ? "text-zinc-400" : "text-zinc-500"
@@ -180,7 +208,7 @@ export function TaskItem({
           )}
 
           {/* Meta badges */}
-          {(dueText || (showListTag && list)) && !expanded && (
+          {(dueText || steps.length > 0 || (showListTag && list)) && !expanded && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
               {dueText && (
                 <span
@@ -198,6 +226,18 @@ export function TaskItem({
                   {dueText}
                 </span>
               )}
+              {repeating && <span className="inline-flex items-center gap-1 text-[#5856D6]">
+                <Repeat2 size={11}/>{repeatLabels[task.repeat!]}
+              </span>}
+              {task.snoozeUntil && !checked && <span className="inline-flex items-center gap-1 text-orange-500">
+                <BellRing size={11}/>{new Date(task.snoozeUntil).toLocaleTimeString("zh-CN", {hour:"2-digit",minute:"2-digit"})} 再提醒
+              </span>}
+              {steps.length > 0 && <button type="button" onClick={onToggleExpand} className="inline-flex items-center gap-1 text-blue-500 cursor-pointer">
+                <ListChecks size={12}/>{finished}/{steps.length}
+                <span className="h-1 w-10 rounded-full bg-blue-500/15 overflow-hidden">
+                  <span className="block h-full bg-blue-500" style={{ width: (finished / steps.length * 100) + "%" }}/>
+                </span>
+              </button>}
               {showListTag && list && (
                 <span
                   className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md text-[10.5px] ${
@@ -334,7 +374,7 @@ export function TaskItem({
                     dueTime: e.target.value ? task.dueTime : null,
                   })
                 }
-                className={`px-2 py-1 rounded-lg text-[11.5px] border outline-none ${
+                className={`min-w-0 px-2 py-1 rounded-lg text-[11.5px] border outline-none ${
                   isDark
                     ? "bg-white/6 border-white/10 text-zinc-200 [color-scheme:dark]"
                     : "bg-zinc-50 border-black/8 text-zinc-700"
@@ -354,12 +394,51 @@ export function TaskItem({
                     ? "设置具体提醒时间，到期将弹出 Windows 通知"
                     : "请先选择日期"
                 }
-                className={`px-2 py-1 rounded-lg text-[11.5px] border outline-none disabled:opacity-40 ${
+                className={`min-w-0 px-2 py-1 rounded-lg text-[11.5px] border outline-none disabled:opacity-40 ${
                   isDark
                     ? "bg-white/6 border-white/10 text-zinc-200 [color-scheme:dark]"
                     : "bg-zinc-50 border-black/8 text-zinc-700"
                 }`}
               />
+            </div>
+          </div>
+
+          {!task.completed && <>
+            <button type="button" aria-pressed={focused} onClick={() => onUpdate({ focusDate: focused ? null : getTodayISO() })}
+              className={"flex gap-1.5 items-center rounded-lg px-2 py-1 text-[11.5px] cursor-pointer " +
+                (focused ? "bg-indigo-500 text-white" : "bg-indigo-500/10 text-indigo-500")}>
+              <Target size={13}/>{focused ? "取消今日专注" : "设为今日专注"}
+            </button>
+            <div className="flex items-center gap-2 text-[11.5px]">
+              <Repeat2 size={13} className="text-indigo-500"/> 重复
+              <select value={task.repeat ?? "none"} aria-label="重复频率"
+                onChange={e => onUpdate({ repeat: e.target.value as RepeatRule, dueDate: task.dueDate || getTodayISO() })}
+                className={"flex-1 min-w-0 rounded-lg px-2 py-1.5 " + (isDark ? "bg-zinc-800" : "bg-zinc-100")}>
+                {Object.entries(repeatLabels).map(([v,label]) => <option key={v} value={v}>{label}</option>)}
+              </select>
+              {repeating && !task.sourceKey && <button type="button" className="cursor-pointer text-blue-500"
+                onClick={onSkip}>跳过本次</button>}
+            </div>
+            {(task.notified || task.snoozeUntil || overdue) && <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              <BellRing size={12} className="text-orange-500"/> 稍后提醒
+              {[5,10,30].map(m => <button type="button" key={m} onClick={() => onSnooze(m)}
+                className="rounded-md bg-blue-500/10 text-blue-500 px-1.5 py-1 cursor-pointer">{m} 分钟</button>)}
+            </div>}
+          </>}
+          <div className="space-y-1.5 text-[12px]">
+            {steps.map(s => <div key={s.id} className="flex items-center gap-2">
+              <input type="checkbox" aria-label={"完成子任务 " + s.title} checked={s.done}
+                onChange={() => onUpdate({ steps: steps.map(x => x.id === s.id ? { ...x, done: !x.done } : x) })}/>
+              <span className={"flex-1 break-all " + (s.done ? "line-through opacity-50" : "")}>{s.title}</span>
+              <button type="button" title="删除子任务" onClick={() => onUpdate({ steps: steps.filter(x => x.id !== s.id) })} className="cursor-pointer opacity-60"><X size={12}/></button>
+            </div>)}
+            <div className="flex items-center gap-2">
+              <ListChecks size={13} className="text-blue-500"/>
+              <input placeholder="添加子任务…" value={stepText} className="flex-1 min-w-0 bg-transparent outline-none"
+                onChange={e => setStepText(e.target.value)} onKeyDown={e => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addStep(); }
+                }}/>
+              <button type="button" disabled={!stepText.trim()} onClick={addStep} className="text-blue-500 cursor-pointer disabled:opacity-40">添加</button>
             </div>
           </div>
 

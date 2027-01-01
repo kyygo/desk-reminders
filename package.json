@@ -1,12 +1,13 @@
 {
   "name": "desk-reminders",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test": "node --experimental-strip-types --test --test-isolation=none tests/*.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

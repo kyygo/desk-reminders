@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { changesBetween } from "./storeSync";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PinMode, ReminderTask, StoreData, ViewMode } from "../types/todo";
+import type { PinMode, ReminderTask, RepeatRule, StoreData, ViewMode } from "../types/todo";
 
 export const isTauriEnv = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -10,9 +11,24 @@ export async function loadStore(): Promise<StoreData> {
   return invoke<StoreData>("load_store");
 }
 
-export async function saveStore(data: StoreData): Promise<void> {
-  return invoke("save_store", { data });
+export function saveChanges(changes: ReturnType<typeof changesBetween>) {
+  return invoke<[boolean, StoreData]>("save_changes", { changes });
 }
+
+export interface BackupInfo {
+  name: string;
+  modifiedAt: number;
+  taskCount: number;
+  listCount: number;
+}
+export const listBackups = () => invoke<BackupInfo[]>("list_backups");
+export const restoreBackup = (backup: BackupInfo, revision: number) =>
+  invoke<void>("restore_backup", { name: backup.name, modifiedAt: backup.modifiedAt, revision });
+
+export const windowLabel = () => isTauriEnv() ? getCurrentWindow().label : "main";
+export const isMainWindow = () => !isTauriEnv() || getCurrentWindow().label === "main";
+export const onStoreError = (cb: (message: string) => void) =>
+  listen<string>("store-error", event => cb(event.payload));
 
 export async function addQuickTask(params: {
   title: string;
@@ -22,6 +38,7 @@ export async function addQuickTask(params: {
   dueTime: string | null;
   flagged: boolean;
   priority: number;
+  repeat?: RepeatRule;
 }): Promise<ReminderTask> {
   return invoke<ReminderTask>("add_quick_task", {
     title: params.title,
@@ -31,6 +48,7 @@ export async function addQuickTask(params: {
     dueTime: params.dueTime,
     flagged: params.flagged,
     priority: params.priority,
+    repeat: params.repeat ?? "none",
   });
 }
 

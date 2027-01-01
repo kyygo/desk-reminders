@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  isDueTodayOrOverdue,
   getTodayISO,
 } from "../lib/dateUtils";
 import { playCompleteChime, playReminderBell } from "../lib/sound";
+import { completeTask, reopenTask } from "../lib/repeat";
+import { StoreSync } from "../lib/storeSync";
 import * as api from "../lib/tauriApi";
 import type {
   ActiveSelection,
@@ -86,8 +87,14 @@ export function useRemindersStore() {
   const toastTimerRef = useRef<number | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const storeRef = useRef<StoreData | null>(null);
-  const hydratedFromBackendRef = useRef<boolean>(false);
-  storeRef.current = store;
+  const [sync] = useState(() => new StoreSync(api.saveChanges, (data) => {
+    storeRef.current = data;
+    setStore(data);
+  }));
+  const [clock, setClock] = useState(() => getTodayISO());
+  const [loadError, setLoadError] = useState("");
+  const [reminders, setReminders] = useState<string[]>([]);
+  const [saveError, setSaveError] = useState("");
 
   const showBanner = useCallback((msg: string) => {
     setStatusBanner(msg);
@@ -103,81 +110,116 @@ export function useRemindersStore() {
     return () => mq.removeEventListener("change", handler);
   }, []);
 
-  // Initial load + Tauri backend event listeners
+  // Refresh date-based selections at midnight and after sleep without resetting edits.
+  useEffect(() => {
+    const refresh = () => {
+      const today = getTodayISO();
+      if (clock !== today) {
+        setSelectedDate(old => old === clock ? today : old);
+        setClock(today);
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [clock]);
+
   useEffect(() => {
     let mounted = true;
-    let unlistenStore: (() => void) | null = null;
-    let unlistenReminder: (() => void) | null = null;
-
+    const listeners: (() => void)[] = [];
+    const subscribe = async (pending: Promise<() => void>) => {
+      const off = await pending;
+      if (mounted) listeners.push(off); else off();
+    };
     async function init() {
       if (api.isTauriEnv()) {
-        // Retry loading from Rust backend so transient startup timing never overwrites real user data
-        for (let attempt = 0; attempt < 12; attempt += 1) {
+        await subscribe(api.onStoreUpdated(data => { if (mounted) sync.receive(data); }));
+        if (!mounted) return;
+        if (api.isMainWindow()) {
+          await subscribe(api.onStoreError(msg => setSaveError(msg)));
+          await subscribe(api.onReminderTriggered(id => {
+            if (!mounted) return;
+            if (storeRef.current?.settings.soundEnabled) playReminderBell();
+            if (id === "测试提醒") showBanner("测试提醒已发送");
+            else setReminders(old => old.includes(id) ? old : [...old, id]);
+          }));
+        }
+        for (let attempt = 0; mounted && attempt < 12; attempt++) {
           try {
             const data = await api.loadStore();
-            if (mounted) {
-              hydratedFromBackendRef.current = true;
-              setStore(data);
-            }
-            break;
-          } catch (err) {
-            console.warn(`loadStore attempt ${attempt + 1} failed:`, err);
-            await new Promise((r) => window.setTimeout(r, 100));
+            if (mounted) sync.receive(data);
+            return;
+          } catch (error) {
+            if (attempt === 11) throw error;
+            await new Promise(r => window.setTimeout(r, 100));
           }
         }
-        unlistenStore = await api.onStoreUpdated((updated) => {
-          if (mounted) {
-            hydratedFromBackendRef.current = true;
-            setStore(updated);
-          }
-        });
-        unlistenReminder = await api.onReminderTriggered((title) => {
-          if (!mounted) return;
-          if (storeRef.current?.settings.soundEnabled) {
-            playReminderBell();
-          }
-          showBanner(`到期提醒：${title}`);
-        });
       } else {
         const raw = localStorage.getItem(FALLBACK_STORAGE_KEY);
-        if (raw) {
-          try {
-            setStore(JSON.parse(raw) as StoreData);
-            return;
-          } catch {
-            // fallback
-          }
-        }
-        setStore(createFallbackStore());
+        const data = raw ? JSON.parse(raw) as StoreData : createFallbackStore();
+        storeRef.current = data;
+        setStore(data);
       }
     }
-
-    init();
-
+    init().catch(error => { if (mounted) setLoadError(String(error)); });
     return () => {
       mounted = false;
-      unlistenStore?.();
-      unlistenReminder?.();
+      listeners.forEach(off => off());
     };
-  }, [showBanner]);
+  }, [showBanner, sync]);
 
-  const persistStore = useCallback((updater: (prev: StoreData) => StoreData) => {
-    setStore((prev) => {
-      if (!prev) return prev;
-      const next = updater(prev);
-      if (api.isTauriEnv()) {
-        if (!hydratedFromBackendRef.current) {
-          return prev;
-        }
-        api.saveStore(next).catch((err) => {
-          console.error("saveStore failed:", err);
-        });
-      } else {
-        localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(next));
-      }
-      return next;
-    });
+  useEffect(() => {
+    const timers = completeTimersRef.current;
+    return () => {
+      timers.forEach(window.clearTimeout);
+      timers.clear();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    };
   }, []);
+
+  useEffect(() => {
+    if (store && selection.type === "list" && !store.lists.some(l => l.id === selection.id)) {
+      setSelection({ type: "smart", id: "today" });
+    }
+  }, [store, selection]);
+
+  const submit = useCallback(async (edit: (data: StoreData) => StoreData) => {
+    if (api.isTauriEnv()) return sync.submit(edit);
+    if (!storeRef.current) throw new Error("请等待数据加载完成");
+    const next = edit(storeRef.current);
+    localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(next));
+    storeRef.current = next;
+    setStore(next);
+  }, [sync]);
+
+  const persistStore = useCallback((edit: (data: StoreData) => StoreData) => {
+    void submit(edit).catch(error => setSaveError(String(error)));
+  }, [submit]);
+
+  const importTasks = useCallback((incoming: ReminderTask[]) => submit(prev => {
+    const known = new Map(prev.tasks.map(t => [t.id, t]));
+    const sources = new Set(prev.tasks.map(t => t.sourceKey).filter(Boolean));
+    const additions: ReminderTask[] = [];
+    let next = prev;
+    for (const task of incoming) {
+      const old = known.get(task.id);
+      if (old && old.sourceKey && task.sourceKey === old.sourceKey) {
+        if (task.completed !== old.completed) {
+          next = task.completed ? completeTask(next, old.id, task.completedAt ?? task.createdAt) : reopenTask(next, old.id);
+        }
+      } else if (!old && task.sourceKey && !sources.has(task.sourceKey) && prev.lists.some(l => l.id === task.listId)) {
+        sources.add(task.sourceKey);
+        additions.push(task);
+      }
+    }
+    return { ...next, tasks: [...additions, ...next.tasks] };
+  }), [submit]);
 
   const isDark = useMemo(() => {
     if (!store) return systemDark;
@@ -218,12 +260,12 @@ export function useRemindersStore() {
         scheduled += 1;
         byDate[task.dueDate] = (byDate[task.dueDate] || 0) + 1;
       }
-      if (isDueTodayOrOverdue(task.dueDate)) today += 1;
+      if (task.focusDate === clock || (task.dueDate && task.dueDate <= clock)) today += 1;
       if (task.flagged) flagged += 1;
     }
 
     return { today, scheduled, all, flagged, completed, byList, byDate };
-  }, [store]);
+  }, [store, clock]);
 
   // Add task
   const addTask = useCallback(
@@ -238,8 +280,9 @@ export function useRemindersStore() {
     }) => {
       const title = input.title.trim();
       if (!title) return;
+      const ts = Date.now();
+      const id = crypto.randomUUID();
       persistStore((prev) => {
-        const ts = Date.now();
         const defaultListId =
           input.listId ||
           (selection.type === "list"
@@ -262,8 +305,8 @@ export function useRemindersStore() {
 
         const minOrder = prev.tasks.reduce((acc, t) => Math.min(acc, t.order), 0);
         const newTask: ReminderTask = {
-          id: `task-${ts}-${Math.random().toString(36).slice(2, 6)}`,
-          listId: defaultListId,
+          id,
+          listId: prev.lists.some(l => l.id === defaultListId) ? defaultListId : prev.lists[0].id,
           title,
           notes: (input.notes || "").trim(),
           completed: false,
@@ -289,7 +332,14 @@ export function useRemindersStore() {
   // Update task
   const updateTask = useCallback(
     (taskId: string, patch: Partial<ReminderTask>) => {
-      persistStore((prev) => ({
+      const full = (data: StoreData) => !!patch.focusDate && data.tasks.filter(
+        t => t.id !== taskId && !t.completed && t.focusDate === patch.focusDate
+      ).length >= 3;
+      if (storeRef.current && full(storeRef.current)) {
+        showBanner("最多同时专注 3 项，请先完成或移除一项");
+        return;
+      }
+      persistStore((prev) => full(prev) ? prev : ({
         ...prev,
         tasks: prev.tasks.map((t) => {
           if (t.id !== taskId) return t;
@@ -299,15 +349,18 @@ export function useRemindersStore() {
           return {
             ...t,
             ...patch,
+            ...(resetNotified ? { snoozeUntil: null } : {}),
+            ...(patch.dueDate === null ? { repeat: "none" as const, dueTime: null } : {}),
+            ...(patch.dueDate !== undefined || patch.repeat !== undefined ? { repeatDay: null } : {}),
             notified: resetNotified ? false : patch.notified ?? t.notified,
           };
         }),
       }));
     },
-    [persistStore]
+    [persistStore, showBanner]
   );
 
-  // Soft delayed completion (Apple Reminders style) with Undo toast
+  // Soft deferred completion (Apple Reminders style) with Undo toast
   const toggleTaskComplete = useCallback(
     (taskId: string) => {
       const current = storeRef.current?.tasks.find((t) => t.id === taskId);
@@ -328,14 +381,7 @@ export function useRemindersStore() {
 
       // If unchecking a completed task, do immediately
       if (current.completed) {
-        persistStore((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) =>
-            t.id === taskId
-              ? { ...t, completed: false, completedAt: null }
-              : t
-          ),
-        }));
+        persistStore(prev => reopenTask(prev, taskId));
         return;
       }
 
@@ -354,14 +400,9 @@ export function useRemindersStore() {
           next.delete(taskId);
           return next;
         });
-        persistStore((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) =>
-            t.id === taskId
-              ? { ...t, completed: true, completedAt: Date.now() }
-              : t
-          ),
-        }));
+        const at = Date.now();
+        if (storeRef.current?.tasks.find(t => t.id === taskId)?.completed !== false) return;
+        persistStore(prev => completeTask(prev, taskId, at));
         setUndoToast({ taskId, title: current.title });
         if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = window.setTimeout(() => setUndoToast(null), 4200);
@@ -377,12 +418,7 @@ export function useRemindersStore() {
     const id = undoToast.taskId;
     setUndoToast(null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    persistStore((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) =>
-        t.id === id ? { ...t, completed: false, completedAt: null } : t
-      ),
-    }));
+    persistStore(prev => reopenTask(prev, id));
   }, [persistStore, undoToast]);
 
   const deleteTask = useCallback(
@@ -488,14 +524,14 @@ export function useRemindersStore() {
     if (api.isTauriEnv()) {
       try {
         const updated = await api.setViewMode(mode);
-        setStore(updated);
+        sync.receive(updated);
       } catch (err) {
         showBanner(`切换视图失败：${String(err)}`);
       }
     } else {
       updateSettings({ viewMode: mode });
     }
-  }, [showBanner, updateSettings]);
+  }, [showBanner, updateSettings, sync]);
 
   const switchPinMode = useCallback(async (mode: PinMode) => {
     const labelMap: Record<PinMode, string> = {
@@ -506,7 +542,7 @@ export function useRemindersStore() {
     if (api.isTauriEnv()) {
       try {
         const updated = await api.setPinMode(mode);
-        setStore(updated);
+        sync.receive(updated);
         showBanner(labelMap[mode]);
       } catch (err) {
         showBanner(`切换窗口层级失败：${String(err)}`);
@@ -515,14 +551,14 @@ export function useRemindersStore() {
       updateSettings({ pinMode: mode });
       showBanner(labelMap[mode]);
     }
-  }, [showBanner, updateSettings]);
+  }, [showBanner, updateSettings, sync]);
 
   const changeGlobalShortcut = useCallback(
     async (shortcut: string) => {
       if (api.isTauriEnv()) {
         try {
           const updated = await api.updateGlobalShortcut(shortcut);
-          setStore(updated);
+          sync.receive(updated);
           showBanner(`全局速记快捷键已更新为 ${shortcut}`);
         } catch (err) {
           showBanner(String(err));
@@ -531,7 +567,7 @@ export function useRemindersStore() {
         updateSettings({ globalShortcut: shortcut });
       }
     },
-    [showBanner, updateSettings]
+    [showBanner, updateSettings, sync]
   );
 
   const moveTaskToList = useCallback(
@@ -543,8 +579,28 @@ export function useRemindersStore() {
     [showBanner, updateTask]
   );
 
+  const skipTask = useCallback((id: string) => {
+    const at = Date.now();
+    persistStore(prev => completeTask(prev, id, at, true));
+  }, [persistStore]);
+
+  const reminder = reminders.map(id => store?.tasks.find(t => t.id === id && !t.completed && t.notified)).find(Boolean);
+  const dismissReminder = () => setReminders(ids => ids.filter(id => id !== reminder?.id));
+  const snooze = (taskId: string, minutes: number) => {
+    const snoozeUntil = Date.now() + minutes * 60_000;
+    updateTask(taskId, { snoozeUntil, notified: false });
+    setReminders(ids => ids.filter(id => id !== taskId));
+    showBanner(minutes + " 分钟后再次提醒");
+  };
+
   return {
     store,
+    clock,
+    loadError,
+    saveError,
+    clearSaveError: () => setSaveError(""),
+    reminder, dismissReminder, snooze,
+    importTasks, skipTask,
     isDark,
     selection,
     setSelection,

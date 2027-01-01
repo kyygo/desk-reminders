@@ -1,3 +1,5 @@
+export type WidgetLayout = "standard" | "minimal" | "agenda";
+export type RepeatRule = "none" | "daily" | "weekdays" | "weekly" | "monthly";
 export type ViewMode = "widget" | "full";
 export type PinMode = "desktop" | "normal" | "top";
 export type ThemeMode = "light" | "dark" | "system";
@@ -35,6 +37,12 @@ export interface ReminderTask {
   order: number;
   createdAt: number;
   notified: boolean;
+  repeat?: RepeatRule;
+  repeatDay?: number | null;
+  sourceKey?: string;
+  snoozeUntil?: number | null;
+  focusDate?: string | null;
+  steps?: { id: string; title: string; done: boolean }[];
 }
 
 export interface WindowBounds {
@@ -56,6 +64,7 @@ export interface AppSettings {
 }
 
 export interface StoreData {
+  revision?: number;
   lists: ReminderList[];
   tasks: ReminderTask[];
   settings: AppSettings;

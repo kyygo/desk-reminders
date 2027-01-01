@@ -13,6 +13,25 @@ pub struct ReminderList {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatRule {
+    #[default]
+    None,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReminderTask {
     pub id: String,
     pub list_id: String,
@@ -28,6 +47,18 @@ pub struct ReminderTask {
     pub created_at: i64,
     #[serde(default)]
     pub notified: bool,
+    #[serde(default)]
+    pub repeat: RepeatRule,
+    #[serde(default)]
+    pub repeat_day: Option<u8>,
+    #[serde(default)]
+    pub snooze_until: Option<i64>,
+    #[serde(default)]
+    pub focus_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,11 +71,11 @@ pub struct WindowBounds {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    pub view_mode: String,        // "widget" | "full"
-    pub pin_mode: String,         // "desktop" | "normal" | "top"
-    pub theme: String,            // "light" | "dark" | "system"
-    pub opacity: f64,             // 0.38 ..= 1.0
-    pub global_shortcut: String,  // e.g. "Alt+Q"
+    pub view_mode: String,       // "widget" | "full"
+    pub pin_mode: String,        // "desktop" | "normal" | "top"
+    pub theme: String,           // "light" | "dark" | "system"
+    pub opacity: f64,            // 0.38 ..= 1.0
+    pub global_shortcut: String, // e.g. "Alt+Q"
     pub sound_enabled: bool,
     pub show_completed: bool,
     pub widget_bounds: WindowBounds,
@@ -56,6 +87,8 @@ pub struct AppSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreData {
+    #[serde(default)]
+    pub revision: u64,
     pub lists: Vec<ReminderList>,
     pub tasks: Vec<ReminderTask>,
     pub settings: AppSettings,
@@ -94,6 +127,7 @@ impl Default for StoreData {
             .to_string();
 
         Self {
+            revision: 0,
             lists: vec![
                 ReminderList {
                     id: "inbox".to_string(),
@@ -132,6 +166,12 @@ impl Default for StoreData {
                     order: 0,
                     created_at: ts,
                     notified: false,
+                    repeat: RepeatRule::None,
+                    repeat_day: None,
+                    snooze_until: None,
+                    focus_date: None,
+                    source_key: None,
+                    steps: vec![],
                 },
                 ReminderTask {
                     id: format!("task-{}", ts + 1),
@@ -147,6 +187,12 @@ impl Default for StoreData {
                     order: 1,
                     created_at: ts + 1,
                     notified: false,
+                    repeat: RepeatRule::None,
+                    repeat_day: None,
+                    snooze_until: None,
+                    focus_date: None,
+                    source_key: None,
+                    steps: vec![],
                 },
                 ReminderTask {
                     id: format!("task-{}", ts + 2),
@@ -162,6 +208,12 @@ impl Default for StoreData {
                     order: 2,
                     created_at: ts + 2,
                     notified: false,
+                    repeat: RepeatRule::None,
+                    repeat_day: None,
+                    snooze_until: None,
+                    focus_date: None,
+                    source_key: None,
+                    steps: vec![],
                 },
                 ReminderTask {
                     id: format!("task-{}", ts + 3),
@@ -177,6 +229,12 @@ impl Default for StoreData {
                     order: 3,
                     created_at: ts + 3,
                     notified: false,
+                    repeat: RepeatRule::None,
+                    repeat_day: None,
+                    snooze_until: None,
+                    focus_date: None,
+                    source_key: None,
+                    steps: vec![],
                 },
             ],
             settings: AppSettings::default(),

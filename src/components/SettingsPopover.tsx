@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Bell,
+  Bell, BookOpen, ChartNoAxesColumn, History, PanelsTopLeft, Rows2,
   FolderOpen,
   Keyboard,
   Layers,
@@ -17,7 +17,7 @@ import {
 import * as api from "../lib/tauriApi";
 import {
   SHORTCUT_PRESETS,
-  type AppSettings,
+  type AppSettings, type WidgetLayout,
   type PinMode,
   type ThemeMode,
 } from "../types/todo";
@@ -31,6 +31,11 @@ interface SettingsPopoverProps {
   onSwitchPinMode: (mode: PinMode) => void;
   onChangeShortcut: (shortcut: string) => void;
   onShowBanner: (msg: string) => void;
+  onOpenPanel: (panel: "markdown" | "review" | "history") => void;
+  onCreateWidget: () => void;
+  onLayout: (value: WidgetLayout) => void;
+  layout: WidgetLayout;
+  extra: boolean;
 }
 
 export function SettingsPopover({
@@ -41,7 +46,7 @@ export function SettingsPopover({
   onUpdateSettings,
   onSwitchPinMode,
   onChangeShortcut,
-  onShowBanner,
+  onShowBanner, onOpenPanel, onCreateWidget, layout, onLayout, extra,
 }: SettingsPopoverProps) {
   const [autostart, setAutostartState] = useState(false);
   const [dataPath, setDataPath] = useState("");
@@ -108,7 +113,7 @@ export function SettingsPopover({
         {/* Header */}
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-semibold tracking-tight">
-            外观与桌面设置
+            {extra ? "小组件设置" : "桌面与待办设置"}
           </span>
           <button
             type="button"
@@ -119,6 +124,34 @@ export function SettingsPopover({
           >
             <X size={13} />
           </button>
+        </div>
+
+        <div className={"rounded-xl p-1 text-[12px] " + subtleBg}>
+          {settings.viewMode === "widget" && <div className="px-2 py-1.5">
+            <p className="flex gap-2 items-center mb-2"><Rows2 size={14} className="text-indigo-500"/>小组件布局</p>
+            <div className="grid grid-cols-3 gap-1 text-[11.5px]">
+              {([["standard","标准"],["minimal","极简"],["agenda","日程"]] as const).map(([key,label]) =>
+                <button key={key} type="button" aria-pressed={layout === key} onClick={() => onLayout(key)}
+                  className={"py-1.5 rounded-lg cursor-pointer " + (layout === key ? "bg-blue-500 text-white" : mutedText)}>
+                  {label}
+                </button>)}
+            </div>
+          </div>}
+          {api.isTauriEnv() && <button type="button" onClick={onCreateWidget}
+            className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
+            <PanelsTopLeft size={14} className="text-blue-500"/>将当前视图放到新小组件
+          </button>}
+          {!extra && <>
+            <button type="button" onClick={() => onOpenPanel("markdown")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
+              <BookOpen size={14} className="text-violet-500"/>Obsidian 笔记同步
+            </button>
+            <button type="button" onClick={() => onOpenPanel("review")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
+              <ChartNoAxesColumn size={14} className="text-emerald-500"/>完成统计
+            </button>
+            {api.isTauriEnv() && <button type="button" onClick={() => onOpenPanel("history")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
+              <History size={14} className="text-orange-500"/>备份与恢复
+            </button>}
+          </>}
         </div>
 
         {/* Opacity Slider */}
@@ -150,7 +183,7 @@ export function SettingsPopover({
         </div>
 
         {/* Theme */}
-        <div className="space-y-1.5">
+        <div hidden={extra} className="space-y-1.5">
           <span className={`text-[12px] block ${mutedText}`}>主题风格</span>
           <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${subtleBg}`}>
             {themes.map((item) => {
@@ -203,6 +236,7 @@ export function SettingsPopover({
           </div>
         </div>
 
+        {!extra && <>
         {/* Global Shortcut */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[12px]">
@@ -322,6 +356,7 @@ export function SettingsPopover({
             本地数据：{dataPath}
           </p>
         )}
+        </>}
       </div>
     </div>
   );

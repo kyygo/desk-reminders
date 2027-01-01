@@ -1,3 +1,4 @@
+mod changes;
 mod models;
 mod storage;
 mod win_desktop;
@@ -18,6 +19,7 @@ use tauri_plugin_notification::NotificationExt;
 struct AppState {
     store: Mutex<StoreData>,
     data_path: PathBuf,
+    startup_error: Option<String>,
 }
 
 fn emit_store_updated(app: &AppHandle, store: &StoreData) {
@@ -58,7 +60,11 @@ fn register_shortcut(app: &AppHandle, shortcut_str: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn apply_view_mode_internal(app: &AppHandle, mode: &str, store: &mut StoreData) -> Result<(), String> {
+fn apply_view_mode_internal(
+    app: &AppHandle,
+    mode: &str,
+    store: &mut StoreData,
+) -> Result<(), String> {
     let target_mode = if mode == "full" { "full" } else { "widget" };
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(scale) = win.scale_factor() {
@@ -100,21 +106,68 @@ fn apply_view_mode_internal(app: &AppHandle, mode: &str, store: &mut StoreData) 
 
 #[tauri::command]
 fn load_store(state: State<'_, AppState>) -> Result<StoreData, String> {
+    if let Some(err) = &state.startup_error {
+        return Err(err.clone());
+    }
     let guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
     Ok(guard.clone())
 }
 
+fn commit(
+    app: &AppHandle,
+    state: &AppState,
+    current: &mut StoreData,
+    mut next: StoreData,
+) -> Result<(), String> {
+    if let Some(err) = &state.startup_error {
+        return Err(err.clone());
+    }
+    next.revision = current.revision.checked_add(1).ok_or("数据版本号异常")?;
+    storage::save_to_disk(&state.data_path, &next)?;
+    *current = next;
+    emit_store_updated(app, current);
+    Ok(())
+}
+
 #[tauri::command]
-fn save_store(
+fn save_changes(
     app: AppHandle,
     state: State<'_, AppState>,
-    data: StoreData,
+    changes: changes::StoreChanges,
+) -> Result<(bool, StoreData), String> {
+    let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
+    if let Some(next) = changes.apply(&guard)? {
+        commit(&app, &state, &mut guard, next)?;
+        Ok((true, guard.clone()))
+    } else {
+        Ok((false, guard.clone()))
+    }
+}
+
+#[tauri::command]
+fn list_backups(state: State<'_, AppState>) -> Result<Vec<storage::BackupInfo>, String> {
+    storage::list_backups(&state.data_path)
+}
+
+#[tauri::command]
+fn restore_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    modified_at: u64,
+    revision: u64,
 ) -> Result<(), String> {
     let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
-    *guard = data.clone();
-    storage::save_to_disk(&state.data_path, &guard)?;
-    emit_store_updated(&app, &guard);
-    Ok(())
+    if guard.revision != revision
+        || !storage::list_backups(&state.data_path)?
+            .iter()
+            .any(|b| b.name == name && b.modified_at == modified_at)
+    {
+        return Err("数据或备份已发生变化，请刷新后重试".into());
+    }
+    let mut next = storage::read_backup(&state.data_path, &name)?;
+    next.settings = guard.settings.clone();
+    commit(&app, &state, &mut guard, next)
 }
 
 #[tauri::command]
@@ -128,6 +181,7 @@ fn add_quick_task(
     due_time: Option<String>,
     flagged: bool,
     priority: u8,
+    repeat: Option<models::RepeatRule>,
 ) -> Result<ReminderTask, String> {
     let trimmed = title.trim().to_string();
     if trimmed.is_empty() {
@@ -161,11 +215,17 @@ fn add_quick_task(
         order: min_order - 1,
         created_at: ts,
         notified: false,
+        repeat: repeat.unwrap_or_default(),
+        repeat_day: None,
+        snooze_until: None,
+        focus_date: None,
+        source_key: None,
+        steps: vec![],
     };
 
-    guard.tasks.insert(0, task.clone());
-    storage::save_to_disk(&state.data_path, &guard)?;
-    emit_store_updated(&app, &guard);
+    let mut next = guard.clone();
+    next.tasks.insert(0, task.clone());
+    commit(&app, &state, &mut guard, next)?;
     Ok(task)
 }
 
@@ -176,9 +236,9 @@ fn set_view_mode(
     mode: String,
 ) -> Result<StoreData, String> {
     let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
-    apply_view_mode_internal(&app, &mode, &mut guard)?;
-    storage::save_to_disk(&state.data_path, &guard)?;
-    emit_store_updated(&app, &guard);
+    let mut next = guard.clone();
+    apply_view_mode_internal(&app, &mode, &mut next)?;
+    commit(&app, &state, &mut guard, next)?;
     Ok(guard.clone())
 }
 
@@ -196,9 +256,9 @@ fn set_pin_mode(
         win_desktop::apply_pin_mode(&win, &normalized)?;
     }
     let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
-    guard.settings.pin_mode = normalized;
-    storage::save_to_disk(&state.data_path, &guard)?;
-    emit_store_updated(&app, &guard);
+    let mut next = guard.clone();
+    next.settings.pin_mode = normalized;
+    commit(&app, &state, &mut guard, next)?;
     Ok(guard.clone())
 }
 
@@ -212,11 +272,15 @@ fn update_global_shortcut(
     if trimmed.is_empty() {
         return Err("快捷键不能为空".to_string());
     }
-    register_shortcut(&app, &trimmed)?;
     let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
-    guard.settings.global_shortcut = trimmed;
-    storage::save_to_disk(&state.data_path, &guard)?;
-    emit_store_updated(&app, &guard);
+    let mut next = guard.clone();
+    next.settings.global_shortcut = trimmed.clone();
+    if let Err(err) =
+        register_shortcut(&app, &trimmed).and_then(|_| commit(&app, &state, &mut guard, next))
+    {
+        let _ = register_shortcut(&app, &guard.settings.global_shortcut);
+        return Err(err);
+    }
     Ok(guard.clone())
 }
 
@@ -301,67 +365,121 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
         .map_err(|e| format!("读取开机自启状态失败: {e}"))
 }
 
+fn should_notify(task: &ReminderTask, now: chrono::DateTime<Local>) -> bool {
+    if task.completed || task.notified {
+        return false;
+    }
+    if let Some(at) = task.snooze_until {
+        return (0..=86_400_000).contains(&now.timestamp_millis().saturating_sub(at));
+    }
+    let (Some(d), Some(t)) = (&task.due_date, &task.due_time) else {
+        return false;
+    };
+    let (Ok(date), Ok(time)) = (
+        NaiveDate::parse_from_str(d, "%Y-%m-%d"),
+        NaiveTime::parse_from_str(t, "%H:%M"),
+    ) else {
+        return false;
+    };
+    let due = NaiveDateTime::new(date, time);
+    due <= now.naive_local() && (now.naive_local() - due).num_seconds() <= 86_400
+}
+
 fn spawn_reminder_checker(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(15));
         let state = app.state::<AppState>();
-        let now = Local::now().naive_local();
-        let mut due_notifications: Vec<(String, String)> = Vec::new();
-        let mut changed = false;
-
+        let now = Local::now();
+        // Do not hold the store lock while the OS processes notifications.
+        let due: Vec<_> = {
+            let Ok(guard) = state.store.lock() else {
+                continue;
+            };
+            guard
+                .tasks
+                .iter()
+                .filter(|t| should_notify(t, now))
+                .map(|t| {
+                    let list = guard
+                        .lists
+                        .iter()
+                        .find(|l| l.id == t.list_id)
+                        .map(|l| l.name.as_str())
+                        .unwrap_or("提醒事项");
+                    let body = if t.notes.is_empty() {
+                        format!("{} · {}", list, t.due_time.as_deref().unwrap_or("稍后提醒"))
+                    } else {
+                        format!("{}（{}）", t.notes, list)
+                    };
+                    (t.clone(), body)
+                })
+                .collect()
+        };
+        let sent: Vec<_> = due
+            .into_iter()
+            .filter_map(|(task, body)| {
+                app.notification()
+                    .builder()
+                    .title(format!("待办提醒：{}", task.title))
+                    .body(body)
+                    .show()
+                    .ok()
+                    .map(|_| task)
+            })
+            .collect();
+        if sent.is_empty() {
+            continue;
+        }
         if let Ok(mut guard) = state.store.lock() {
-            let lists_snapshot = guard.lists.clone();
-            for task in &mut guard.tasks {
-                if task.completed || task.notified {
-                    continue;
-                }
-                let (Some(date_str), Some(time_str)) = (&task.due_date, &task.due_time) else {
-                    continue;
-                };
-                if time_str.trim().is_empty() {
-                    continue;
-                }
-                if let (Ok(date), Ok(time)) = (
-                    NaiveDate::parse_from_str(date_str, "%Y-%m-%d"),
-                    NaiveTime::parse_from_str(time_str, "%H:%M"),
-                ) {
-                    let due_dt = NaiveDateTime::new(date, time);
-                    // Only fire reminders within a 24h window so ancient overdue items don't spam
-                    let diff_secs = (now - due_dt).num_seconds();
-                    if (0..=86400).contains(&diff_secs) {
-                        task.notified = true;
-                        changed = true;
-                        let list_name = lists_snapshot
-                            .iter()
-                            .find(|l| l.id == task.list_id)
-                            .map(|l| l.name.clone())
-                            .unwrap_or_else(|| "提醒事项".to_string());
-                        let body = if task.notes.is_empty() {
-                            format!("清单：{list_name} · 到期时间 {time_str}")
-                        } else {
-                            format!("{}（{}）", task.notes, list_name)
-                        };
-                        due_notifications.push((task.title.clone(), body));
+            let mut next = guard.clone();
+            let mut delivered = Vec::new();
+            for original in sent {
+                if let Some(t) = next.tasks.iter_mut().find(|t| t.id == original.id) {
+                    if t.due_date == original.due_date
+                        && t.due_time == original.due_time
+                        && t.snooze_until == original.snooze_until
+                        && should_notify(t, now)
+                    {
+                        t.notified = true;
+                        t.snooze_until = None;
+                        delivered.push(t.id.clone());
                     }
                 }
             }
-
-            if changed {
-                let _ = storage::save_to_disk(&state.data_path, &guard);
-                emit_store_updated(&app, &guard);
+            if !delivered.is_empty() {
+                if let Err(error) = commit(&app, &state, &mut guard, next) {
+                    let _ = app.emit("store-error", error);
+                } else {
+                    for id in delivered {
+                        let _ = app.emit("reminder-triggered", id);
+                    }
+                }
             }
-        }
-
-        for (title, body) in due_notifications {
-            let _ = app
-                .notification()
-                .builder()
-                .title(&format!("待办提醒：{title}"))
-                .body(&body)
-                .show();
-            let _ = app.emit("reminder-triggered", &title);
-        }
+        };
     });
+}
+
+#[cfg(test)]
+mod reminder_tests {
+    use super::*;
+
+    #[test]
+    fn only_send_when_due_and_respect_snooze() {
+        let now = Local::now();
+        let mut task = StoreData::default().tasks.remove(0);
+        assert!(!should_notify(&task, now));
+        task.due_date = Some(now.format("%Y-%m-%d").to_string());
+        task.due_time = Some(now.format("%H:%M").to_string());
+        assert!(should_notify(&task, now));
+        task.snooze_until = Some(now.timestamp_millis() + 60000);
+        assert!(!should_notify(&task, now));
+        assert!(should_notify(&task, now + chrono::Duration::minutes(1)));
+        task.notified = true;
+        assert!(!should_notify(&task, now + chrono::Duration::minutes(1)));
+        task.notified = false;
+        task.completed = true;
+        assert!(!should_notify(&task, now + chrono::Duration::minutes(1)));
+    }
 }
 
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -375,7 +493,8 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         None::<&str>,
     )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let pin_desktop = MenuItem::with_id(app, "pin_desktop", "层级：贴附桌面底层", true, None::<&str>)?;
+    let pin_desktop =
+        MenuItem::with_id(app, "pin_desktop", "层级：贴附桌面底层", true, None::<&str>)?;
     let pin_normal = MenuItem::with_id(app, "pin_normal", "层级：普通窗口", true, None::<&str>)?;
     let pin_top = MenuItem::with_id(app, "pin_top", "层级：置顶悬浮", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -421,9 +540,9 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         "full"
                     };
-                    let _ = apply_view_mode_internal(app, next, &mut guard);
-                    let _ = storage::save_to_disk(&state.data_path, &guard);
-                    emit_store_updated(app, &guard);
+                    let mut data = guard.clone();
+                    let _ = apply_view_mode_internal(app, next, &mut data);
+                    let _ = commit(app, &state, &mut guard, data);
                 }
                 show_and_focus_main(app);
             }
@@ -439,9 +558,9 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let state = app.state::<AppState>();
                 if let Ok(mut guard) = state.store.lock() {
-                    guard.settings.pin_mode = mode.to_string();
-                    let _ = storage::save_to_disk(&state.data_path, &guard);
-                    emit_store_updated(app, &guard);
+                    let mut next = guard.clone();
+                    next.settings.pin_mode = mode.to_string();
+                    let _ = commit(app, &state, &mut guard, next);
                 };
             }
             "quit" => {
@@ -480,7 +599,11 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let data_path = storage::resolve_data_path(&handle)?;
-            let mut initial_store = storage::load_from_disk(&data_path);
+            let (mut initial_store, startup_error) = match storage::load_from_disk(&data_path) {
+                Ok(data) => (data, None),
+                Err(error) => (StoreData::default(), Some(error)),
+            };
+            let ready = startup_error.is_none();
 
             let initial_shortcut = initial_store.settings.global_shortcut.clone();
             let initial_pin = initial_store.settings.pin_mode.clone();
@@ -490,6 +613,7 @@ pub fn run() {
             app.manage(AppState {
                 store: Mutex::new(initial_store.clone()),
                 data_path: data_path.clone(),
+                startup_error,
             });
 
             // Apply initial window mode & desktop pin state
@@ -528,13 +652,19 @@ pub fn run() {
             }
 
             setup_tray(&handle)?;
-            spawn_reminder_checker(handle);
+            if ready {
+                spawn_reminder_checker(handle);
+            }
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             load_store,
-            save_store,
+            save_changes,
+            list_backups,
+            restore_backup,
+            win_desktop::open_widget,
+            win_desktop::set_widget_pin,
             add_quick_task,
             set_view_mode,
             set_pin_mode,

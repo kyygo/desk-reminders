@@ -1,310 +1,317 @@
 import { useEffect, useRef, useState } from "react";
-import { Calendar, Clock, CornerDownLeft, Flag, Sparkles, X } from "lucide-react";
-import { getTodayISO, getTomorrowISO } from "../lib/dateUtils";
+import { Calendar, CornerDownLeft, Flag, Sparkles, X } from "lucide-react";
+import { formatDateISO } from "../lib/dateUtils";
+import { parseQuickTask } from "../lib/quickParse";
+import { repeatLabels } from "../lib/repeat";
 import * as api from "../lib/tauriApi";
-import type { ReminderList, StoreData } from "../types/todo";
+import type { ReminderList, ReminderTask, StoreData } from "../types/todo";
+
+type Overrides = Partial<Pick<ReminderTask, "dueDate" | "dueTime" | "priority" | "listId" | "repeat">>;
 
 export function QuickAddOverlay() {
   const [lists, setLists] = useState<ReminderList[]>([]);
   const [isDark, setIsDark] = useState(false);
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
-  const [listId, setListId] = useState("inbox");
-  const [dueDate, setDueDate] = useState<string | null>(getTodayISO());
-  const [dueTime, setDueTime] = useState<string>("");
+  const [lastList, setLastList] = useState("inbox");
   const [flagged, setFlagged] = useState(false);
-  const [priority, setPriority] = useState<0 | 1 | 2 | 3>(0);
+  const [manual, setManual] = useState<Overrides>({});
+  const [smart, setSmart] = useState(true);
+  const [now, setNow] = useState(() => new Date());
   const [saving, setSaving] = useState(false);
-
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  const syncFromStore = (store: StoreData) => {
-    setLists(store.lists);
-    if (store.lists.length > 0) {
-      setListId((prev) =>
-        store.lists.some((l) => l.id === prev) ? prev : store.lists[0].id
-      );
-    }
-    const sysDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    setIsDark(
-      store.settings.theme === "dark" ||
-        (store.settings.theme === "system" && sysDark)
-    );
-  };
+  const [error, setError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    let unlistenOpen: (() => void) | null = null;
-    let unlistenStore: (() => void) | null = null;
-
-    async function init() {
-      if (api.isTauriEnv()) {
-        try {
-          const data = await api.loadStore();
-          syncFromStore(data);
-        } catch {
-          // ignore
-        }
-        unlistenOpen = await api.onQuickAddOpened(() => {
-          setTitle("");
-          setNotes("");
-          setDueDate(getTodayISO());
-          setDueTime("");
-          setFlagged(false);
-          setPriority(0);
-          window.setTimeout(() => inputRef.current?.focus(), 30);
-        });
-        unlistenStore = await api.onStoreUpdated(syncFromStore);
-      }
-      window.setTimeout(() => inputRef.current?.focus(), 40);
-    }
-
-    init();
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        api.hideQuickAdd().catch(() => {});
-      }
+    if (!api.isTauriEnv()) return;
+    let active = true;
+    let generation = 0;
+    const sync = (store: StoreData) => {
+      if (!active) return;
+      setLists(store.lists);
+      setIsDark(
+        store.settings.theme === "dark" ||
+        (store.settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)
+      );
     };
-    window.addEventListener("keydown", handleKeyDown);
+    const refresh = () => {
+      const request = ++generation;
+      api.loadStore().then((store) => {
+        if (request === generation) sync(store);
+      }).catch(() => {
+        if (active && request === generation) setError("清单加载失败，请重新打开速记窗口");
+      });
+    };
+    const listeners = [
+      api.onQuickAddOpened(() => {
+        if (!active) return;
+        setTitle("");
+        setNotes("");
+        setManual({});
+        setSmart(true);
+        setNow(new Date());
+        setFlagged(false);
+        setError("");
+        refresh();
+        window.requestAnimationFrame(() => { if (active) inputRef.current?.focus(); });
+      }),
+      api.onStoreUpdated((store) => {
+        generation++;
+        sync(store);
+      }),
+    ];
+    for (const listener of listeners) {
+      listener.catch(() => { if (active) setError("速记窗口未连接，请重新启动应用"); });
+    }
+    refresh();
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      unlistenOpen?.();
-      unlistenStore?.();
+      active = false;
+      for (const listener of listeners) listener.then((stop) => stop()).catch(() => {});
     };
   }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || saving) return;
+  // Refresh relative expressions while the user is composing, even across midnight.
+  useEffect(() => {
+    if (!title.trim()) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(new Date());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [title]);
+
+  const today = formatDateISO(now);
+  const tomorrow = formatDateISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const parsed = smart ? parseQuickTask(title, lists, now) : { title: title.trim() };
+  const recognized = parsed.title !== title.trim();
+  const listId = [manual.listId, parsed.listId, lastList].find((id) =>
+    lists.some((list) => list.id === id)
+  ) ?? lists[0]?.id ?? "inbox";
+  const dueDate = manual.dueDate === undefined ? parsed.dueDate ?? today : manual.dueDate;
+  const dueTime = dueDate ? manual.dueTime ?? parsed.dueTime ?? "" : "";
+  const priority = manual.priority ?? parsed.priority ?? 0;
+  const repeat = dueDate ? manual.repeat ?? parsed.repeat ?? "none" : "none";
+
+  const changeDate = (date: string | null) => {
+    setManual({ ...manual, dueDate: date });
+  };
+
+  const close = () => {
+    if (api.isTauriEnv() && !saving) {
+      api.hideQuickAdd().catch(() => setError("无法关闭速记窗口"));
+    }
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!parsed.title || saving) return;
+    if (!api.isTauriEnv()) {
+      setError("请在桌面客户端中保存速记");
+      return;
+    }
+    setError("");
     setSaving(true);
     try {
-      if (api.isTauriEnv()) {
-        await api.addQuickTask({
-          title: title.trim(),
-          notes: notes.trim(),
-          listId,
-          dueDate,
-          dueTime: dueDate && dueTime ? dueTime : null,
-          flagged,
-          priority,
-        });
-        await api.hideQuickAdd();
-      }
+      await api.addQuickTask({
+        title: parsed.title,
+        notes: notes.trim(),
+        listId,
+        dueDate,
+        dueTime: dueTime || null,
+        flagged,
+        priority,
+        repeat,
+      });
+      setLastList(listId);
       setTitle("");
       setNotes("");
+      await api.hideQuickAdd().catch(() => setError("已保存，无法自动关闭窗口"));
+    } catch (reason) {
+      setError("未保存，请重试 · " + String(reason));
     } finally {
       setSaving(false);
     }
   };
 
-  const today = getTodayISO();
-  const tomorrow = getTomorrowISO();
+  const option = "h-7 rounded-lg px-2 text-[12px] border cursor-pointer transition-colors " +
+    (isDark
+      ? "bg-[#303035] border-white/10 text-zinc-200 hover:bg-[#39393F]"
+      : "bg-white border-black/10 text-zinc-700 hover:bg-zinc-50");
+  const selected = "h-7 rounded-lg px-2 text-[12px] bg-[#007AFF] text-white cursor-pointer";
+  const summary = recognized ? "将保存为「" + parsed.title + "」" :
+    smart ? "可识别日期、时间、重复、#清单 和 !! 优先级" : "按原文保存，可在下方手动设置";
 
   return (
     <div className="h-full w-full p-2.5 flex items-center justify-center bg-transparent">
       <form
         onSubmit={handleSubmit}
-        className={`w-full rounded-[20px] border shadow-[0_18px_48px_rgba(0,0,0,0.28)] backdrop-blur-2xl overflow-hidden transition-colors ${
-          isDark
-            ? "bg-[#232327]/95 border-white/14 text-zinc-100"
-            : "bg-white/95 border-black/10 text-zinc-800"
-        }`}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) close();
+        }}
+        className={
+          "w-full max-h-full rounded-[20px] border shadow-[0_10px_24px_rgba(0,0,0,0.18)] backdrop-blur-2xl overflow-y-auto " +
+          (isDark
+            ? "bg-[#232327]/95 border-white/14 text-zinc-100 [color-scheme:dark]"
+            : "bg-white/95 border-black/10 text-zinc-800")
+        }
       >
-        {/* Spotlight Input Row */}
-        <div
-          data-tauri-drag-region
-          className="px-4 pt-3.5 pb-2 flex items-center gap-2.5"
-        >
-          <span className="w-7 h-7 rounded-full bg-[#007AFF] text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Sparkles size={14} />
-          </span>
-          <input
-            ref={inputRef}
-            type="text"
-            autoFocus
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="快速记一条待办事项…"
-            className={`flex-1 bg-transparent text-[16px] font-medium outline-none ${
-              isDark
-                ? "text-white placeholder:text-zinc-500"
-                : "text-zinc-900 placeholder:text-zinc-400"
-            }`}
-          />
-          <button
-            type="button"
-            onClick={() => api.hideQuickAdd().catch(() => {})}
-            title="关闭 (Esc)"
-            className={`h-6 px-1.5 rounded-lg flex items-center gap-1 text-[11px] border transition-colors cursor-pointer ${
-              isDark
-                ? "border-white/10 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-                : "border-black/8 text-zinc-400 hover:bg-black/6 hover:text-zinc-700"
-            }`}
-          >
-            <span>Esc</span>
-            <X size={11} />
-          </button>
-        </div>
-
-        {/* Subtle Notes Row */}
-        <div className="px-4 pb-2.5 pl-[54px]">
+        <fieldset disabled={saving} className="min-w-0">
+          <div data-tauri-drag-region className="px-4 pt-3 pb-1 flex items-center gap-2.5">
+            <span className="size-7 rounded-full bg-[#007AFF] text-white grid place-items-center shrink-0">
+              <Sparkles size={15} />
+            </span>
+            <input
+              ref={inputRef}
+              type="text"
+              aria-label="待办标题"
+              autoFocus
+              value={title}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setNow(new Date());
+                setError("");
+              }}
+              placeholder="明天下午3点开组会 #工作任务 !!"
+              className="min-w-0 flex-1 bg-transparent text-[16px] font-medium outline-none placeholder:text-zinc-400"
+            />
+            <button
+              type="button"
+              onClick={close}
+              title="关闭 (Esc)"
+              className="h-6 px-1.5 rounded-md flex items-center gap-1 text-[11px] border border-current/15 opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              Esc <X size={11} />
+            </button>
+          </div>
           <input
             type="text"
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            aria-label="备注"
+            onChange={(event) => setNotes(event.target.value)}
             placeholder="补充备注（可选）"
-            className={`w-full bg-transparent text-[12.5px] outline-none ${
-              isDark
-                ? "text-zinc-300 placeholder:text-zinc-500"
-                : "text-zinc-600 placeholder:text-zinc-400"
-            }`}
+            className="w-full h-6 pl-[54px] pr-4 bg-transparent text-[12.5px] outline-none opacity-80 placeholder:text-zinc-400"
           />
-        </div>
 
-        {/* Bottom Quick Options Bar */}
-        <div
-          className={`px-3.5 py-2.5 border-t flex items-center justify-between gap-2 ${
-            isDark
-              ? "border-white/8 bg-white/[0.03]"
-              : "border-black/[0.06] bg-zinc-50/80"
-          }`}
-        >
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {/* List selector */}
-            <select
-              value={listId}
-              onChange={(e) => setListId(e.target.value)}
-              className={`h-7 px-2 rounded-lg text-[11.5px] font-medium border outline-none cursor-pointer ${
-                isDark
-                  ? "bg-[#2D2D32] border-white/10 text-zinc-200"
-                  : "bg-white border-black/8 text-zinc-700"
-              }`}
-            >
-              {lists.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-
-            {/* Today / Tomorrow */}
+          <div className="h-9 flex items-center gap-2 px-4 text-[11.5px]">
             <button
               type="button"
-              onClick={() => setDueDate(dueDate === today ? null : today)}
-              className={`h-7 px-2 rounded-lg text-[11.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                dueDate === today
-                  ? "bg-[#007AFF] text-white"
-                  : isDark
-                  ? "bg-white/8 text-zinc-300 hover:bg-white/14"
-                  : "bg-white border border-black/8 text-zinc-600 hover:bg-zinc-100"
-              }`}
+              aria-label="智能识别"
+              aria-pressed={smart}
+              onClick={() => setSmart(!smart)}
+              title={smart ? "关闭识别，保留输入原文" : "启用智能识别"}
+              className={"rounded-md px-2 py-1 font-medium cursor-pointer " + (smart
+                ? isDark ? "bg-sky-500/15 text-sky-300" : "bg-[#007AFF]/10 text-blue-600"
+                : "bg-zinc-500/10")}
             >
-              <Calendar size={11.5} /> 今天
+              {smart ? recognized ? "保留原文" : "智能识别" : "开启识别"}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setDueDate(dueDate === tomorrow ? null : tomorrow)}
-              className={`h-7 px-2 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
-                dueDate === tomorrow
-                  ? "bg-[#FF3B30] text-white"
-                  : isDark
-                  ? "bg-white/8 text-zinc-300 hover:bg-white/14"
-                  : "bg-white border border-black/8 text-zinc-600 hover:bg-zinc-100"
-              }`}
+            <span
+              role={error ? "alert" : "status"}
+              title={error || summary}
+              className={"flex-1 truncate " + (error ? "text-red-500" : recognized ? "font-medium" : "opacity-65")}
             >
-              明天
-            </button>
-
-            {/* Custom Date Picker */}
-            <label
-              title="选择任意日期"
-              className={`h-7 px-2 rounded-lg text-[11.5px] flex items-center gap-1 border cursor-pointer ${
-                dueDate && dueDate !== today && dueDate !== tomorrow
-                  ? "bg-[#5856D6] border-[#5856D6] text-white"
-                  : isDark
-                  ? "bg-white/6 border-white/10 text-zinc-300"
-                  : "bg-white border-black/8 text-zinc-600"
-              }`}
-            >
-              <input
-                type="date"
-                value={dueDate || ""}
-                onChange={(e) => setDueDate(e.target.value || null)}
-                className={`bg-transparent outline-none text-[11px] w-[96px] cursor-pointer ${
-                  isDark || (dueDate && dueDate !== today && dueDate !== tomorrow)
-                    ? "[color-scheme:dark]"
-                    : ""
-                }`}
-              />
-            </label>
-
-            {/* Optional reminder time */}
-            <label
-              className={`h-7 px-2 rounded-lg text-[11.5px] flex items-center gap-1 border ${
-                isDark
-                  ? "bg-white/6 border-white/10 text-zinc-300"
-                  : "bg-white border-black/8 text-zinc-600"
-              }`}
-            >
-              <Clock size={11.5} className="opacity-70" />
-              <input
-                type="time"
-                value={dueTime}
-                onChange={(e) => {
-                  setDueTime(e.target.value);
-                  if (e.target.value && !dueDate) setDueDate(today);
-                }}
-                className={`bg-transparent outline-none text-[11.5px] w-[62px] ${
-                  isDark ? "[color-scheme:dark]" : ""
-                }`}
-              />
-            </label>
-
-            {/* Flag */}
-            <button
-              type="button"
-              onClick={() => setFlagged((v) => !v)}
-              title="标记旗标"
-              className={`h-7 w-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
-                flagged
-                  ? "bg-[#FF9500] text-white"
-                  : isDark
-                  ? "bg-white/8 text-zinc-300 hover:bg-white/14"
-                  : "bg-white border border-black/8 text-zinc-500 hover:bg-zinc-100"
-              }`}
-            >
-              <Flag size={12} fill={flagged ? "white" : "none"} />
-            </button>
-
-            {/* Priority cycle */}
-            <button
-              type="button"
-              onClick={() =>
-                setPriority((p) => ((p + 1) % 4) as 0 | 1 | 2 | 3)
-              }
-              title="点击切换优先级"
-              className={`h-7 px-2 rounded-lg text-[11.5px] font-bold cursor-pointer transition-colors ${
-                priority > 0
-                  ? "bg-[#007AFF]/15 text-[#007AFF]"
-                  : isDark
-                  ? "bg-white/8 text-zinc-400 hover:bg-white/14"
-                  : "bg-white border border-black/8 text-zinc-400 hover:bg-zinc-100"
-              }`}
-            >
-              {priority === 0 ? "!" : "!".repeat(priority)}
-            </button>
+              {error || summary}
+            </span>
+            {Object.keys(manual).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setManual({})}
+                className="cursor-pointer opacity-70 hover:opacity-100"
+              >
+                重置手动修改
+              </button>
+            )}
           </div>
 
-          <button
-            type="submit"
-            disabled={!title.trim() || saving}
-            className="h-7 px-3 rounded-lg bg-[#007AFF] hover:bg-[#0066D6] disabled:opacity-40 text-white text-[12px] font-medium flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-          >
-            添加
-            <CornerDownLeft size={12} />
-          </button>
-        </div>
+          <div className={"border-t px-4 py-2 space-y-1.5 " + (isDark
+            ? "border-white/10 bg-white/[0.03]" : "border-black/[0.06] bg-zinc-50/80")}>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => changeDate(dueDate === today ? null : today)}
+                className={(dueDate === today ? selected : option) + " flex items-center gap-1"}
+              >
+                <Calendar size={12} /> 今天
+              </button>
+              <button
+                type="button"
+                onClick={() => changeDate(dueDate === tomorrow ? null : tomorrow)}
+                className={dueDate === tomorrow ? selected : option}
+              >
+                明天
+              </button>
+              <input
+                aria-label="到期日期"
+                type="date"
+                className={option + " w-[140px]"}
+                value={dueDate || ""}
+                onChange={(event) => changeDate(event.target.value || null)}
+              />
+              <input
+                aria-label="提醒时间"
+                type="time"
+                className={option + " w-[120px]"}
+                value={dueTime}
+                onChange={(event) => setManual({
+                  ...manual, dueTime: event.target.value,
+                  ...(!dueDate && event.target.value ? { dueDate: today } : {}),
+                })}
+              />
+              <select
+                aria-label="重复频率"
+                className={option + " ml-auto w-[112px]"}
+                value={repeat}
+                onChange={(event) => setManual({
+                  ...manual, repeat: event.target.value as Overrides["repeat"],
+                  ...(!dueDate && event.target.value !== "none" ? { dueDate: today } : {}),
+                })}
+              >
+                {Object.entries(repeatLabels).map(([key, label]) =>
+                  <option key={key} value={key}>{label}</option>
+                )}
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="选择清单"
+                value={listId}
+                onChange={(event) => setManual({ ...manual, listId: event.target.value })}
+                className={option + " min-w-[110px] max-w-[215px] truncate"}
+              >
+                {lists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
+                {!lists.length && <option value="inbox">提醒事项</option>}
+              </select>
+              <button
+                type="button"
+                onClick={() => setFlagged(!flagged)}
+                title="标记旗标"
+                aria-pressed={flagged}
+                className={flagged ? selected + " !bg-[#F78A00]" : option}
+              >
+                <Flag size={13} fill={flagged ? "currentColor" : "none"} />
+              </button>
+              <select
+                aria-label="优先级"
+                className={option}
+                value={priority}
+                onChange={(event) => setManual({
+                  ...manual, priority: Number(event.target.value) as ReminderTask["priority"],
+                })}
+              >
+                <option value={0}>无优先级</option>
+                <option value={1}>! 低</option>
+                <option value={2}>!! 中</option>
+                <option value={3}>!!! 高</option>
+              </select>
+              <button
+                type="submit"
+                disabled={!parsed.title || saving}
+                className={selected + " ml-auto !px-4 flex items-center gap-1 font-medium hover:bg-[#0066D6] disabled:opacity-45"}
+              >
+                {saving ? "保存中" : "添加"} <CornerDownLeft size={12} />
+              </button>
+            </div>
+          </div>
+        </fieldset>
       </form>
     </div>
   );

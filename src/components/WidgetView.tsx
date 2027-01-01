@@ -13,7 +13,6 @@ import {
   formatDueBadge,
   formatShortDateLabel,
   getChineseWeekdayToday,
-  isDueTodayOrOverdue,
 } from "../lib/dateUtils";
 import type {
   ActiveSelection,
@@ -22,6 +21,7 @@ import type {
 } from "../types/todo";
 import { DatePickerPopover } from "./DatePickerPopover";
 import { MiniCalendar } from "./MiniCalendar";
+import { includesTask, sortTasks } from "../lib/views";
 import { TaskItem } from "./TaskItem";
 
 interface WidgetViewProps {
@@ -52,6 +52,10 @@ interface WidgetViewProps {
   onToggleComplete: (taskId: string) => void;
   onUpdateTask: (taskId: string, patch: Partial<ReminderTask>) => void;
   onDeleteTask: (taskId: string) => void;
+  onSkipTask: (taskId: string) => void;
+  onSnooze: (taskId: string, minutes: number) => void;
+  clock: string;
+  layout: import("../types/todo").WidgetLayout;
   onReorderTasks: (draggedId: string, targetId: string) => void;
 }
 
@@ -71,8 +75,11 @@ export function WidgetView({
   onToggleComplete,
   onUpdateTask,
   onDeleteTask,
+  onSkipTask, onSnooze, clock, layout,
   onReorderTasks,
 }: WidgetViewProps) {
+  const minimal = layout === "minimal";
+  const agenda = layout === "agenda";
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [pickedDate, setPickedDate] = useState<string | null>(null);
@@ -138,31 +145,13 @@ export function WidgetView({
       default:
         return { title: "今天", subtitle: getChineseWeekdayToday(), color: "#007AFF" };
     }
-  }, [isDark, listMap, selectedDate, selection]);
+  }, [clock, isDark, listMap, selectedDate, selection]);
 
   const visibleTasks = useMemo(() => {
-    const sorted = [...tasks].sort((a, b) => a.order - b.order);
-    return sorted.filter((t) => {
-      if (selection.type === "smart" && selection.id === "completed") {
-        return t.completed;
-      }
-      if (t.completed) return false;
-      if (selection.type === "list") return t.listId === selection.id;
-      switch (selection.id) {
-        case "today":
-          return isDueTodayOrOverdue(t.dueDate);
-        case "calendar":
-          return t.dueDate === selectedDate;
-        case "scheduled":
-          return Boolean(t.dueDate);
-        case "flagged":
-          return t.flagged;
-        case "all":
-        default:
-          return true;
-      }
-    });
-  }, [selectedDate, selection, tasks]);
+    const completed = selection.type === "smart" && selection.id === "completed";
+    return tasks.filter(t => (completed || !t.completed) && includesTask(t, selection, clock, selectedDate))
+      .sort((a, b) => sortTasks(a, b, clock, agenda));
+  }, [agenda, clock, selectedDate, selection, tasks]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -328,7 +317,7 @@ export function WidgetView({
         </div>
 
         <div className="flex items-center gap-2">
-          {isCalendarView && (
+          {!minimal && isCalendarView && (
             <button
               type="button"
               onClick={() => setCalendarOpen((v) => !v)}
@@ -362,7 +351,7 @@ export function WidgetView({
             e.stopPropagation();
           }
         }}
-        className="px-3.5 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 select-none"
+        className={minimal ? "hidden" : "px-3.5 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 select-none"}
       >
         {smartPills.map((pill) => {
           const active = isSelected(pill.sel, selection);
@@ -412,7 +401,7 @@ export function WidgetView({
       </div>
 
       {/* Collapsible Compact Calendar inside Widget Calendar View */}
-      {isCalendarView && calendarOpen && (
+      {!minimal && isCalendarView && calendarOpen && (
         <div className="px-3 pb-2 shrink-0">
           <div
             className={`rounded-2xl border p-2.5 ${
@@ -472,14 +461,18 @@ export function WidgetView({
               accentColor={currentMeta.color}
               isDark={isDark}
               compact
+              minimal={minimal}
+              agenda={agenda}
               isPendingComplete={pendingCompleteIds.has(task.id)}
-              showListTag={selection.type === "smart"}
+              showListTag={!minimal && selection.type === "smart"}
               expanded={expandedTaskId === task.id}
               onToggleExpand={() =>
                 setExpandedTaskId((cur) => (cur === task.id ? null : task.id))
               }
               onToggleComplete={() => onToggleComplete(task.id)}
               onUpdate={(patch) => onUpdateTask(task.id, patch)}
+              onSkip={() => onSkipTask(task.id)}
+              onSnooze={minutes => onSnooze(task.id, minutes)}
               onDelete={() => onDeleteTask(task.id)}
               onDragStart={(id) => {
                 draggedIdRef.current = id;

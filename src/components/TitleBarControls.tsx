@@ -19,6 +19,7 @@ interface TitleBarControlsProps {
   onOpenSettings: () => void;
   onQuickAdd: () => void;
   settingsOpen: boolean;
+  onCloseWidget?: () => void;
   title?: string;
 }
 
@@ -52,7 +53,7 @@ export function TitleBarControls({
   onOpenSettings,
   onQuickAdd,
   settingsOpen,
-  title,
+  title, onCloseWidget,
 }: TitleBarControlsProps) {
   const pinMeta = PIN_META[pinMode];
 
@@ -67,8 +68,8 @@ export function TitleBarControls({
       <div className="flex items-center gap-2 group shrink-0">
         <button
           type="button"
-          onClick={() => api.hideMainToTray().catch(() => {})}
-          title="隐藏到系统托盘（右键托盘可退出）"
+          onClick={onCloseWidget ?? (() => api.hideMainToTray().catch(() => {}))}
+          title={onCloseWidget ? "关闭这个小组件" : "隐藏到系统托盘（右键托盘可退出）"}
           className="w-3 h-3 rounded-full bg-[#FF5F57] border border-black/10 flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
         >
           <span className="text-[9px] font-bold leading-none text-[#7A0C06] opacity-0 group-hover:opacity-100 transition-opacity">
@@ -87,6 +88,7 @@ export function TitleBarControls({
         </button>
         <button
           type="button"
+          hidden={!!onCloseWidget}
           onClick={onToggleViewMode}
           title={viewMode === "widget" ? "展开为完整双栏模式" : "折叠为桌面小组件"}
           className="w-3 h-3 rounded-full bg-[#28C840] border border-black/10 flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
@@ -148,6 +150,7 @@ export function TitleBarControls({
 
         <button
           type="button"
+          hidden={!!onCloseWidget}
           onClick={onToggleViewMode}
           title={viewMode === "widget" ? "展开为完整双栏视图" : "切换回桌面小组件"}
           className={`h-6 w-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${

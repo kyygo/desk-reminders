@@ -18,7 +18,6 @@ import {
   getChineseWeekdayToday,
   getTodayISO,
   getTomorrowISO,
-  isDueTodayOrOverdue,
   isOverdue,
 } from "../lib/dateUtils";
 import type {
@@ -28,6 +27,7 @@ import type {
 } from "../types/todo";
 import { DatePickerPopover } from "./DatePickerPopover";
 import { MiniCalendar } from "./MiniCalendar";
+import { includesTask, sortTasks } from "../lib/views";
 import { TaskItem } from "./TaskItem";
 
 interface TaskListViewProps {
@@ -53,6 +53,9 @@ interface TaskListViewProps {
   onToggleComplete: (taskId: string) => void;
   onUpdateTask: (taskId: string, patch: Partial<ReminderTask>) => void;
   onDeleteTask: (taskId: string) => void;
+  onSkipTask: (taskId: string) => void;
+  onSnooze: (taskId: string, minutes: number) => void;
+  clock: string;
   onReorderTasks: (draggedId: string, targetId: string) => void;
 }
 
@@ -80,8 +83,10 @@ export function TaskListView({
   onToggleComplete,
   onUpdateTask,
   onDeleteTask,
+  onSkipTask, onSnooze, clock,
   onReorderTasks,
 }: TaskListViewProps) {
+  const [confirmClear, setConfirmClear] = useState(false);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [pickedDate, setPickedDate] = useState<string | null>(null);
@@ -148,14 +153,11 @@ export function TaskListView({
           color: isDark ? "#E4E4E7" : "#27272A",
         };
     }
-  }, [isDark, listMap, searchQuery, selectedDate, selection]);
+  }, [clock, isDark, listMap, searchQuery, selectedDate, selection]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const sorted = [...tasks].sort((a, b) => {
-      if (a.completed !== b.completed) return a.completed ? 1 : -1;
-      return a.order - b.order;
-    });
+    const sorted = [...tasks].sort((a, b) => sortTasks(a, b, clock));
 
     if (q) {
       return sorted.filter(
@@ -173,27 +175,23 @@ export function TaskListView({
 
     return sorted.filter((t) => {
       if (t.completed && !showCompleted) return false;
-      if (selection.type === "list") {
-        return t.listId === selection.id;
-      }
-      switch (selection.id) {
-        case "today":
-          return isDueTodayOrOverdue(t.dueDate);
-        case "calendar":
-          return t.dueDate === selectedDate;
-        case "scheduled":
-          return Boolean(t.dueDate);
-        case "flagged":
-          return t.flagged;
-        case "all":
-        default:
-          return true;
-      }
+      return includesTask(t, selection, clock, selectedDate);
     });
-  }, [searchQuery, selectedDate, selection, showCompleted, tasks]);
+  }, [clock, searchQuery, selectedDate, selection, showCompleted, tasks]);
 
   const groups = useMemo<TaskGroup[] | null>(() => {
     if (searchQuery.trim()) return null;
+
+    if (selection.type === "smart" && selection.id === "today") {
+      const focus = filteredTasks.filter(t => !t.completed && t.focusDate === clock);
+      if (focus.length) {
+        const other = filteredTasks.filter(t => t.completed || t.focusDate !== clock);
+        return [
+          { key: "focus", label: "今日专注 · " + focus.length + "/3", color: "#5856D6", items: focus },
+          ...(other.length ? [{ key: "rest", label: "其他待办", items: other }] : []),
+        ];
+      }
+    }
 
     if (selection.type === "smart" && selection.id === "scheduled") {
       const today = getTodayISO();
@@ -245,7 +243,7 @@ export function TaskListView({
     }
 
     return null;
-  }, [filteredTasks, lists, searchQuery, selection]);
+  }, [clock, filteredTasks, lists, searchQuery, selection]);
 
   const activeCount = filteredTasks.filter((t) => !t.completed).length;
   const isCompletedView =
@@ -293,6 +291,8 @@ export function TaskListView({
       }
       onToggleComplete={() => onToggleComplete(task.id)}
       onUpdate={(patch) => onUpdateTask(task.id, patch)}
+      onSkip={() => onSkipTask(task.id)}
+      onSnooze={minutes => onSnooze(task.id, minutes)}
       onDelete={() => onDeleteTask(task.id)}
       onDragStart={(id) => {
         draggedIdRef.current = id;
@@ -350,11 +350,15 @@ export function TaskListView({
             filteredTasks.length > 0 && (
               <button
                 type="button"
-                onClick={onClearCompleted}
+                onClick={() => {
+                  if (confirmClear) { onClearCompleted(); setConfirmClear(false); }
+                  else setConfirmClear(true);
+                }}
+                onBlur={() => setConfirmClear(false)}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/12 transition-colors cursor-pointer"
               >
                 <Trash2 size={12.5} />
-                清空已完成
+                {confirmClear ? "再次点击确认清空" : "清空已完成"}
               </button>
             )
           ) : (

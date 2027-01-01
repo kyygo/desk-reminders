@@ -1,5 +1,9 @@
 import { useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { useDesktopWindows } from "./hooks/useDesktopWindows";
+import { MarkdownSync } from "./components/MarkdownSync";
+import { WeeklyReview } from "./components/WeeklyReview";
+import { BackupHistory } from "./components/BackupHistory";
+import { BellRing, RotateCcw, X } from "lucide-react";
 import { ListModal } from "./components/ListModal";
 import { SettingsPopover } from "./components/SettingsPopover";
 import { Sidebar } from "./components/Sidebar";
@@ -8,11 +12,11 @@ import { TitleBarControls } from "./components/TitleBarControls";
 import { WidgetView } from "./components/WidgetView";
 import { useRemindersStore } from "./hooks/useRemindersStore";
 import * as api from "./lib/tauriApi";
-import type { PinMode, ReminderList } from "./types/todo";
+import type { PinMode, ReminderList, WidgetLayout } from "./types/todo";
 
 export function App() {
   const {
-    store,
+    store, clock, loadError, saveError, clearSaveError, reminder, dismissReminder, snooze, importTasks, skipTask,
     isDark,
     selection,
     setSelection,
@@ -46,11 +50,26 @@ export function App() {
   const [listModalOpen, setListModalOpen] = useState(false);
   const [editingList, setEditingList] = useState<ReminderList | null>(null);
 
+  const desktop = useDesktopWindows(store, selection, selectedDate, setSelectedDate, setSelection, showBanner);
+  const extra = desktop.isWidgetWindow;
+  const [panel, setPanel] = useState<"markdown" | "review" | "history" | null>(null);
+  const layoutKey = "desk-reminders.layout." + api.windowLabel();
+  const [layout, setLayout] = useState<WidgetLayout>(() => {
+    const raw = localStorage.getItem(layoutKey);
+    return raw === "minimal" || raw === "agenda" ? raw : "standard";
+  });
   if (!store) {
-    return null;
+    return loadError ? <div className="p-5 rounded-xl bg-white text-zinc-800 text-sm">
+      <p>无法加载待办，已暂停编辑。</p><p className="my-2 break-all">{loadError}</p>
+      <button className="text-blue-600" onClick={() => location.reload()}>重新加载</button>
+    </div> : null;
   }
 
-  const { settings, lists, tasks } = store;
+  const { lists, tasks } = store;
+  const settings = extra ? { ...store.settings, viewMode: "widget" as const,
+    pinMode: desktop.widgetPin, opacity: desktop.widgetOpacity } : store.settings;
+  const applyPin = extra ? desktop.setWidgetPin : switchPinMode;
+  const openPanel = (next: typeof panel) => { setSettingsOpen(false); setPanel(next); };
   const opacity = settings.opacity;
 
   // Dynamic glass alpha controlled smoothly by the user's opacity slider
@@ -64,7 +83,7 @@ export function App() {
   const cyclePinMode = () => {
     const order: PinMode[] = ["normal", "top", "desktop"];
     const next = order[(order.indexOf(settings.pinMode) + 1) % order.length];
-    switchPinMode(next);
+    applyPin(next);
   };
 
   const toggleViewMode = () => {
@@ -95,6 +114,7 @@ export function App() {
           pinMode={settings.pinMode}
           isDark={isDark}
           onToggleViewMode={toggleViewMode}
+          onCloseWidget={extra ? desktop.closeWidget : undefined}
           onCyclePinMode={cyclePinMode}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onQuickAdd={handleOpenQuickAdd}
@@ -111,6 +131,7 @@ export function App() {
             onSelect={setSelection}
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
+            layout={layout}
             pillOrder={settings.pillOrder ?? []}
             onReorderPills={(pillOrder) => updateSettings({ pillOrder })}
             counts={counts}
@@ -120,6 +141,9 @@ export function App() {
             onToggleComplete={toggleTaskComplete}
             onUpdateTask={updateTask}
             onDeleteTask={deleteTask}
+            clock={clock}
+            onSnooze={snooze}
+            onSkipTask={skipTask}
             onReorderTasks={reorderTasks}
           />
         ) : (
@@ -164,10 +188,30 @@ export function App() {
               onToggleComplete={toggleTaskComplete}
               onUpdateTask={updateTask}
               onDeleteTask={deleteTask}
+              clock={clock}
+              onSnooze={snooze}
+              onSkipTask={skipTask}
               onReorderTasks={reorderTasks}
             />
           </div>
         )}
+
+        {reminder && <div className={"absolute inset-x-3 bottom-3 z-40 rounded-2xl border p-3 shadow-xl animate-fade-up " +
+          (isDark ? "bg-zinc-800 border-white/10" : "bg-white border-black/10")}>
+          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-orange-500">
+            <BellRing size={15}/> 到期提醒
+            <button type="button" className="ml-auto cursor-pointer" aria-label="关闭提醒" onClick={dismissReminder}><X size={14}/></button>
+          </div>
+          <p className="my-2 truncate text-sm font-medium">{reminder.title}</p>
+          <div className="flex gap-1.5 items-center text-[11.5px]">
+            <button type="button" className="cursor-pointer rounded-lg bg-blue-500 text-white py-1 px-2" onClick={() => {
+              toggleTaskComplete(reminder.id); dismissReminder();
+            }}>完成</button>
+            <span>稍后提醒</span>
+            {[5,10,30].map(n => <button key={n} type="button" className="cursor-pointer px-1 py-1 text-blue-500 hover:bg-blue-500/10 rounded-md"
+              onClick={() => snooze(reminder.id, n)}>{n} 分</button>)}
+          </div>
+        </div>}
 
         {/* Undo Complete Floating Pill */}
         {undoToast && (
@@ -195,7 +239,7 @@ export function App() {
 
         {/* Subtle Status Notification Banner */}
         {statusBanner && (
-          <div className="absolute top-11 left-1/2 -translate-x-1/2 z-40 pointer-events-none animate-fade-up">
+          <div className="absolute top-11 left-1/2 -translate-x-1/2 z-[80] pointer-events-none animate-fade-up">
             <div
               className={`px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-xl whitespace-nowrap ${
                 isDark
@@ -214,11 +258,31 @@ export function App() {
           onClose={() => setSettingsOpen(false)}
           settings={settings}
           isDark={isDark}
-          onUpdateSettings={updateSettings}
-          onSwitchPinMode={switchPinMode}
+          onUpdateSettings={patch => {
+            if (extra && patch.opacity !== undefined) desktop.setWidgetOpacity(patch.opacity);
+            else updateSettings(patch);
+          }}
+          onSwitchPinMode={applyPin}
+          onOpenPanel={openPanel}
+          extra={extra}
+          layout={layout}
+          onLayout={next => {
+            localStorage.setItem(layoutKey, next);
+            setLayout(next);
+          }}
+          onCreateWidget={() => { setSettingsOpen(false); desktop.createWidget(); }}
           onChangeShortcut={changeGlobalShortcut}
           onShowBanner={showBanner}
         />
+
+        {panel === "markdown" && <MarkdownSync store={store} isDark={isDark} onImport={importTasks} onClose={() => setPanel(null)}/>}
+        {panel === "review" && <WeeklyReview store={store} isDark={isDark} onClose={() => setPanel(null)}/>}
+        {panel === "history" && <BackupHistory revision={store.revision ?? 0} isDark={isDark}
+          onClose={() => setPanel(null)} onSuccess={() => { setPanel(null); showBanner("清单和任务已恢复"); }}/>}
+        {saveError && <div role="alert" className="absolute inset-x-3 top-12 z-[90] text-xs bg-red-600 text-white rounded-xl p-3 shadow-lg">
+          <button type="button" className="float-right cursor-pointer" onClick={clearSaveError} aria-label="关闭错误"><X size={15}/></button>
+          更改未保存，请重试。<p className="break-all">{saveError}</p>
+        </div>}
 
         {/* Add / Edit List Modal */}
         <ListModal
