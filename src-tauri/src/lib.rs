@@ -1,9 +1,10 @@
+mod advance;
 mod changes;
 mod models;
 mod storage;
 mod win_desktop;
 
-use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Local};
 use models::{ReminderTask, StoreData};
 use std::path::PathBuf;
 use std::process::Command;
@@ -215,6 +216,8 @@ fn add_quick_task(
         order: min_order - 1,
         created_at: ts,
         notified: false,
+        advance_minutes: vec![],
+        advance_sent: vec![],
         repeat: repeat.unwrap_or_default(),
         repeat_day: None,
         snooze_until: None,
@@ -372,20 +375,63 @@ fn should_notify(task: &ReminderTask, now: chrono::DateTime<Local>) -> bool {
     if let Some(at) = task.snooze_until {
         return (0..=86_400_000).contains(&now.timestamp_millis().saturating_sub(at));
     }
-    let (Some(d), Some(t)) = (&task.due_date, &task.due_time) else {
+    let Some(due) = advance::deadline(task) else {
         return false;
     };
-    let (Ok(date), Ok(time)) = (
-        NaiveDate::parse_from_str(d, "%Y-%m-%d"),
-        NaiveTime::parse_from_str(t, "%H:%M"),
-    ) else {
-        return false;
-    };
-    let due = NaiveDateTime::new(date, time);
     due <= now.naive_local() && (now.naive_local() - due).num_seconds() <= 86_400
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Notice {
+    Due,
+    Advance(u32),
+}
+
+fn notice_for(task: &ReminderTask, now: DateTime<Local>) -> Option<Notice> {
+    if should_notify(task, now) {
+        Some(Notice::Due)
+    } else {
+        advance::pending(task, now).map(Notice::Advance)
+    }
+}
+
+struct Delivery {
+    task: ReminderTask,
+    notice: Notice,
+    checked_at: DateTime<Local>,
+}
+
+impl Delivery {
+    // Recheck the schedule while holding the lock. Completion, rescheduling or
+    // disabling this point during the OS call must not consume a new reminder.
+    fn applies_to(&self, current: &ReminderTask) -> bool {
+        current.id == self.task.id
+            && current.created_at == self.task.created_at
+            && current.due_date == self.task.due_date
+            && current.due_time == self.task.due_time
+            && current.snooze_until == self.task.snooze_until
+            && notice_for(current, self.checked_at) == Some(self.notice)
+    }
+
+    fn record(&self, task: &mut ReminderTask) -> (&'static str, String) {
+        match self.notice {
+            Notice::Due => {
+                task.notified = true;
+                task.snooze_until = None;
+                ("reminder-triggered", task.id.clone())
+            }
+            Notice::Advance(minutes) => {
+                task.advance_sent.push(minutes);
+                ("advance-triggered", advance::message(minutes, &task.title))
+            }
+        }
+    }
+}
+
 fn spawn_reminder_checker(app: AppHandle) {
+    // Keep successful OS deliveries across failed disk writes. Retry the
+    // receipt, not the notification, while the application remains open.
+    let mut sent: Vec<Delivery> = Vec::new();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(15));
         let state = app.state::<AppState>();
@@ -398,63 +444,76 @@ fn spawn_reminder_checker(app: AppHandle) {
             guard
                 .tasks
                 .iter()
-                .filter(|t| should_notify(t, now))
-                .map(|t| {
+                .filter_map(|t| {
+                    let notice = notice_for(t, now)?;
+                    if sent.iter().any(|d| d.notice == notice && d.applies_to(t)) {
+                        return None;
+                    }
                     let list = guard
                         .lists
                         .iter()
                         .find(|l| l.id == t.list_id)
                         .map(|l| l.name.as_str())
                         .unwrap_or("提醒事项");
-                    let body = if t.notes.is_empty() {
-                        format!("{} · {}", list, t.due_time.as_deref().unwrap_or("稍后提醒"))
-                    } else {
-                        format!("{}（{}）", t.notes, list)
+                    let (title, body) = match notice {
+                        Notice::Advance(minutes) => {
+                            ("提前提醒".to_string(), advance::message(minutes, &t.title))
+                        }
+                        Notice::Due => {
+                            let body = if t.notes.is_empty() {
+                                format!(
+                                    "{} · {}",
+                                    list,
+                                    t.due_time.as_deref().unwrap_or("稍后提醒")
+                                )
+                            } else {
+                                format!("{}（{}）", t.notes, list)
+                            };
+                            (format!("待办提醒：{}", t.title), body)
+                        }
                     };
-                    (t.clone(), body)
+                    Some((
+                        Delivery {
+                            task: t.clone(),
+                            notice,
+                            checked_at: now,
+                        },
+                        title,
+                        body,
+                    ))
                 })
                 .collect()
         };
-        let sent: Vec<_> = due
-            .into_iter()
-            .filter_map(|(task, body)| {
-                app.notification()
-                    .builder()
-                    .title(format!("待办提醒：{}", task.title))
-                    .body(body)
-                    .show()
-                    .ok()
-                    .map(|_| task)
-            })
-            .collect();
+        sent.extend(due.into_iter().filter_map(|(delivery, title, body)| {
+            app.notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show()
+                .ok()
+                .map(|_| delivery)
+        }));
         if sent.is_empty() {
             continue;
         }
         if let Ok(mut guard) = state.store.lock() {
             let mut next = guard.clone();
-            let mut delivered = Vec::new();
-            for original in sent {
-                if let Some(t) = next.tasks.iter_mut().find(|t| t.id == original.id) {
-                    if t.due_date == original.due_date
-                        && t.due_time == original.due_time
-                        && t.snooze_until == original.snooze_until
-                        && should_notify(t, now)
-                    {
-                        t.notified = true;
-                        t.snooze_until = None;
-                        delivered.push(t.id.clone());
-                    }
+            let mut events = Vec::new();
+            for delivery in &sent {
+                if let Some(t) = next.tasks.iter_mut().find(|t| delivery.applies_to(t)) {
+                    events.push(delivery.record(t));
                 }
             }
-            if !delivered.is_empty() {
+            if !events.is_empty() {
                 if let Err(error) = commit(&app, &state, &mut guard, next) {
                     let _ = app.emit("store-error", error);
-                } else {
-                    for id in delivered {
-                        let _ = app.emit("reminder-triggered", id);
-                    }
+                    continue;
+                }
+                for (event, payload) in events {
+                    let _ = app.emit(event, payload);
                 }
             }
+            sent.clear();
         };
     });
 }
@@ -462,6 +521,37 @@ fn spawn_reminder_checker(app: AppHandle) {
 #[cfg(test)]
 mod reminder_tests {
     use super::*;
+
+    #[test]
+    fn advance_delivery_matches_only_the_original_schedule_and_keeps_due_armed() {
+        use chrono::{Duration, TimeZone};
+        let due = Local
+            .with_ymd_and_hms(2027, 1, 5, 15, 0, 0)
+            .earliest()
+            .unwrap();
+        let now = due - Duration::minutes(30);
+        let mut task = StoreData::default().tasks.remove(0);
+        task.created_at = (due - Duration::hours(1)).timestamp_millis();
+        task.due_date = Some("2027-01-05".to_string());
+        task.due_time = Some("15:00".to_string());
+        task.advance_minutes = vec![30];
+        let sent = Delivery {
+            task: task.clone(),
+            notice: notice_for(&task, now).unwrap(),
+            checked_at: now,
+        };
+        assert!(sent.applies_to(&task));
+        task.due_time = Some("15:30".to_string());
+        assert!(!sent.applies_to(&task));
+        task.due_time = Some("15:00".to_string());
+        task.advance_minutes.clear();
+        assert!(!sent.applies_to(&task));
+        task.advance_minutes.push(30);
+        assert_eq!(sent.record(&mut task).0, "advance-triggered");
+        assert!(!sent.applies_to(&task));
+        assert!(notice_for(&task, now).is_none());
+        assert!(matches!(notice_for(&task, due), Some(Notice::Due)));
+    }
 
     #[test]
     fn only_send_when_due_and_respect_snooze() {
@@ -665,6 +755,7 @@ pub fn run() {
             restore_backup,
             win_desktop::open_widget,
             win_desktop::set_widget_pin,
+            win_desktop::set_glass_radius,
             add_quick_task,
             set_view_mode,
             set_pin_mode,

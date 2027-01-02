@@ -48,6 +48,10 @@ pub struct ReminderTask {
     #[serde(default)]
     pub notified: bool,
     #[serde(default)]
+    pub advance_minutes: Vec<u32>,
+    #[serde(default)]
+    pub advance_sent: Vec<u32>,
+    #[serde(default)]
     pub repeat: RepeatRule,
     #[serde(default)]
     pub repeat_day: Option<u8>,
@@ -166,6 +170,8 @@ impl Default for StoreData {
                     order: 0,
                     created_at: ts,
                     notified: false,
+                    advance_minutes: vec![],
+                    advance_sent: vec![],
                     repeat: RepeatRule::None,
                     repeat_day: None,
                     snooze_until: None,
@@ -187,6 +193,8 @@ impl Default for StoreData {
                     order: 1,
                     created_at: ts + 1,
                     notified: false,
+                    advance_minutes: vec![],
+                    advance_sent: vec![],
                     repeat: RepeatRule::None,
                     repeat_day: None,
                     snooze_until: None,
@@ -208,6 +216,8 @@ impl Default for StoreData {
                     order: 2,
                     created_at: ts + 2,
                     notified: false,
+                    advance_minutes: vec![],
+                    advance_sent: vec![],
                     repeat: RepeatRule::None,
                     repeat_day: None,
                     snooze_until: None,
@@ -229,6 +239,8 @@ impl Default for StoreData {
                     order: 3,
                     created_at: ts + 3,
                     notified: false,
+                    advance_minutes: vec![],
+                    advance_sent: vec![],
                     repeat: RepeatRule::None,
                     repeat_day: None,
                     snooze_until: None,

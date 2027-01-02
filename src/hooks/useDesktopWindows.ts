@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   availableMonitors,
+  getAllWindows,
   getCurrentWindow,
   PhysicalPosition,
   PhysicalSize,
-  type Monitor,
   type Window as DesktopWindow,
 } from "@tauri-apps/api/window";
 import { isTauriEnv } from "../lib/tauriApi";
-import type { ActiveSelection, PinMode, StoreData, ViewMode } from "../types/todo";
+import type { ActiveSelection, PinMode, StoreData, ViewMode, WidgetLayout } from "../types/todo";
+import { clamp, fitBounds, logicalBounds, placeWidget, type Bounds, type Rect } from "../lib/windowGeometry";
 
 const current = isTauriEnv() ? getCurrentWindow() : null;
 const slots = Array.from({ length: 12 }, (_, index) => "widget-" + (index + 1));
@@ -17,13 +18,17 @@ const isWidgetWindow = !!current && slots.includes(current.label);
 const prefix = "desk-reminders.windows.v1.";
 const today: ActiveSelection = { type: "smart", id: "today" };
 
-// Native positions use physical pixels, while the saved size uses logical pixels
-// so a widget moved to a display with different DPI retains its apparent size.
-interface Bounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+interface DesktopOptions {
+  snap: boolean;
+  locked: boolean;
+  layout: WidgetLayout;
+}
+
+function forgetWidget(label: string) {
+  localStorage.removeItem(prefix + label);
+  for (const property of ["layout", "appearance", "countdown"]) {
+    localStorage.removeItem("desk-reminders." + property + "." + label);
+  }
 }
 
 interface Profile {
@@ -59,33 +64,25 @@ function validSelection(value: ActiveSelection | undefined, store: StoreData) {
     ["today", "calendar", "scheduled", "all", "flagged", "completed"].includes(value.id);
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function fitBounds(bounds: Bounds, monitors: Monitor[], mode: ViewMode) {
-  // A title bar can straddle an edge during a drag. Prefer the display holding
-  // the largest portion of the window, falling back to primary after unplugging.
-  let monitor = monitors.find(({ position }) => position.x === 0 && position.y === 0) ?? monitors[0];
-  let bestArea = 0;
-  for (const candidate of monitors) {
-    const { position, size, scaleFactor } = candidate;
-    const right = Math.min(bounds.x + bounds.width * scaleFactor, position.x + size.width);
-    const bottom = Math.min(bounds.y + bounds.height * scaleFactor, position.y + size.height);
-    const area = Math.max(0, right - Math.max(bounds.x, position.x)) *
-      Math.max(0, bottom - Math.max(bounds.y, position.y));
-    if (area > bestArea) {
-      bestArea = area;
-      monitor = candidate;
+// Query actual windows, not saved profiles. Hidden, minimized and stale
+// windows must not capture the edges of the one being moved.
+async function visiblePeers(windows: DesktopWindow[]): Promise<Rect[]> {
+  const peers = windows.filter(win => win.label !== current?.label &&
+    (win.label === "main" || slots.includes(win.label)));
+  const areas = await Promise.all(peers.map(async win => {
+    try {
+      const [visible, minimized, position, size] = await Promise.all([
+        win.isVisible(), win.isMinimized(), win.outerPosition(), win.outerSize(),
+      ]);
+      if (visible && !minimized) {
+        return { x: position.x, y: position.y, width: size.width, height: size.height };
+      }
+    } catch {
+      // A widget may close between enumeration and measurement.
     }
-  }
-  const { position, size } = monitor.workArea;
-  const scale = monitor.scaleFactor;
-  const width = clamp(Math.round(bounds.width * scale), Math.ceil((mode === "full" ? 660 : 300) * scale), size.width);
-  const height = clamp(Math.round(bounds.height * scale), Math.ceil((mode === "full" ? 440 : 360) * scale), size.height);
-  const x = clamp(Math.round(bounds.x), position.x, position.x + size.width - width);
-  const y = clamp(Math.round(bounds.y), position.y, position.y + size.height - height);
-  return { x, y, width, height, scale };
+    return null;
+  }));
+  return areas.filter((area): area is Rect => area !== null);
 }
 
 async function measure(win: DesktopWindow) {
@@ -93,7 +90,18 @@ async function measure(win: DesktopWindow) {
   return { x: position.x, y: position.y, width: size.width / scale, height: size.height / scale, scale };
 }
 
-function useWindowBounds(mode: ViewMode | undefined, showBanner: (msg: string) => void) {
+function useWindowBounds(mode: ViewMode | undefined, options: DesktopOptions, showBanner: (msg: string) => void) {
+  const { snap, locked } = options;
+  useEffect(() => {
+    if (!current || !mode) return;
+    let disposed = false;
+    void Promise.all([current.setResizable(!locked), current.setMaximizable(!locked)])
+      .catch(() => { if (!disposed) showBanner("无法更新窗口锁定状态"); });
+    return () => { disposed = true; };
+  }, [mode, locked, showBanner]);
+
+  const allowSnap = useRef(snap);
+  allowSnap.current = snap;
   useEffect(() => {
     if (!current || !mode) return;
     const win = current;
@@ -101,20 +109,26 @@ function useWindowBounds(mode: ViewMode | undefined, showBanner: (msg: string) =
     let disposed = false;
     let timer: number | undefined;
     let generation = 0;
+    let moved = false;
+    let applied: Rect | null = null;
 
     const syncBounds = async (restore: boolean) => {
       const run = ++generation;
-      const [minimized, maximized, monitors, actual] = await Promise.all([
+      const align = moved && !restore && !locked && allowSnap.current;
+      moved = false;
+      const [minimized, maximized, monitors, actual, neighbors] = await Promise.all([
         win.isMinimized(), win.isMaximized(), availableMonitors(), measure(win),
+        align ? getAllWindows().then(visiblePeers).catch(() => []) : [],
       ]);
       if (disposed || run !== generation || minimized || maximized || !monitors.length) return;
       const profile = readProfile(key);
       // A native close may have already removed this slot during the async measurements.
       if (isWidgetWindow && !profile) return;
-      const saved = restore && profile?.bounds;
+      const saved = (restore || locked) && profile?.bounds;
       const bounds = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite)
         ? saved : actual;
-      const target = fitBounds(bounds, monitors, mode);
+      const target = fitBounds(bounds, monitors, mode, align, neighbors);
+      applied = target;
       if (target.x !== actual.x || target.y !== actual.y) {
         await win.setPosition(new PhysicalPosition(target.x, target.y));
       }
@@ -125,9 +139,7 @@ function useWindowBounds(mode: ViewMode | undefined, showBanner: (msg: string) =
         await win.setSize(new PhysicalSize(target.width, target.height));
       }
       if (disposed || run !== generation || (isWidgetWindow && !readProfile(key))) return;
-      saveProfile(key, { bounds: {
-        x: target.x, y: target.y, width: target.width / target.scale, height: target.height / target.scale,
-      } });
+      saveProfile(key, { bounds: logicalBounds(target) });
     };
     const onError = (error: unknown) => console.warn("无法同步窗口位置", error);
     const schedule = () => {
@@ -135,7 +147,16 @@ function useWindowBounds(mode: ViewMode | undefined, showBanner: (msg: string) =
       timer = window.setTimeout(() => void syncBounds(false).catch(onError), 180);
     };
     const listeners = [
-      win.onMoved(schedule), win.onResized(schedule), win.onScaleChanged(schedule),
+      win.onMoved(({ payload }) => {
+        // Ignore our own corrective positioning; snapping it again can
+        // oscillate between adjacent edges when several widgets are nearby.
+        if (applied && payload.x === applied.x && payload.y === applied.y) return;
+        applied = null;
+        moved = true;
+        generation++;
+        schedule();
+      }),
+      win.onResized(schedule), win.onScaleChanged(schedule),
       win.onFocusChanged(({ payload }) => { if (payload) schedule(); }),
     ];
     window.screen.orientation?.addEventListener("change", schedule);
@@ -151,7 +172,7 @@ function useWindowBounds(mode: ViewMode | undefined, showBanner: (msg: string) =
       window.screen.orientation?.removeEventListener("change", schedule);
       for (const listener of listeners) void listener.then((stop) => stop()).catch(onError);
     };
-  }, [mode, showBanner]);
+  }, [mode, locked, showBanner]);
 }
 
 export function useDesktopWindows(
@@ -161,6 +182,7 @@ export function useDesktopWindows(
   setSelectedDate: (date: string) => void,
   setSelection: (sel: ActiveSelection) => void,
   showBanner: (msg: string) => void,
+  options: DesktopOptions,
 ) {
   const [initial] = useState(() => current && isWidgetWindow ? readProfile(current.label) : null);
   const [widgetOpacity, setOpacity] = useState(() =>
@@ -212,12 +234,11 @@ export function useDesktopWindows(
 
   useEffect(() => {
     if (!current || !isWidgetWindow) return;
-    const key = prefix + current.label;
+    const label = current.label;
     // Explicit close (including Alt+F4) forgets a widget. App exit does not.
     const listener = current.onCloseRequested(() => {
       try {
-        localStorage.removeItem(key);
-        localStorage.removeItem("desk-reminders.layout." + current.label);
+        forgetWidget(label);
       } catch (error) {
         console.warn("无法移除小组件记录", error);
       }
@@ -225,36 +246,35 @@ export function useDesktopWindows(
     return () => { void listener.then((stop) => { if (stop) stop(); }); };
   }, []);
 
-  useWindowBounds(store ? (isWidgetWindow ? "widget" : store.settings.viewMode) : undefined, showBanner);
+  useWindowBounds(store ? (isWidgetWindow ? "widget" : store.settings.viewMode) : undefined, options, showBanner);
 
-  const createWidget = async () => {
+  const createWidget = async (layout: WidgetLayout = options.layout) => {
     if (!current || !store) return showBanner("请在桌面客户端新建小组件");
-    const label = slots.find((slot) => !readProfile(slot));
-    if (!label) return showBanner("最多可同时打开 " + slots.length + " 个独立小组件");
-    if (!saveProfile(label, {
-      selection, selectedDate,
-      opacity: isWidgetWindow ? widgetOpacity : store.settings.opacity,
-      pinMode: isWidgetWindow ? widgetPin : store.settings.pinMode,
-    })) return showBanner("无法写入小组件配置");
+    let reserved: string | undefined;
     try {
-      const [source, displays] = await Promise.all([measure(current), availableMonitors()]);
-      const offset = 32 * source.scale * (slots.indexOf(label) + 1);
+      const windows = await getAllWindows().catch(() => []);
+      const label = slots.find(slot => !readProfile(slot) && !windows.some(w => w.label === slot));
+      if (!label) return showBanner("最多可同时打开 " + slots.length + " 个独立小组件");
+      if (!saveProfile(label, {
+        selection, selectedDate,
+        opacity: isWidgetWindow ? widgetOpacity : store.settings.opacity,
+        pinMode: isWidgetWindow ? widgetPin : store.settings.pinMode,
+      })) return showBanner("无法写入小组件配置");
+      reserved = label;
+      localStorage.setItem("desk-reminders.layout." + label, layout);
+      const [source, displays, peers] = await Promise.all([
+        measure(current), availableMonitors(), visiblePeers(windows),
+      ]);
       const size = !isWidgetWindow && store.settings.viewMode === "full"
         ? store.settings.widgetBounds : source;
-      // Cascade toward free space even when the original widget hugs the bottom-right corner.
-      const area = displays.find(({ position, size }) =>
-        source.x >= position.x && source.x < position.x + size.width &&
-        source.y >= position.y && source.y < position.y + size.height
-      )?.workArea;
-      const left = area && source.x + offset + size.width * source.scale > area.position.x + area.size.width;
-      const up = area && source.y + offset + size.height * source.scale > area.position.y + area.size.height;
-      saveProfile(label, { bounds: {
-        x: source.x + (left ? -offset : offset), y: source.y + (up ? -offset : offset),
-        width: size.width, height: size.height,
-      } });
+      if (displays.length) {
+        const bounds = placeWidget(source, { width: size.width, height: size.height },
+          displays, peers, slots.indexOf(label) + 1);
+        if (!saveProfile(label, { bounds })) throw new Error("无法写入小组件位置");
+      }
       await invoke("open_widget", { label });
     } catch (err) {
-      localStorage.removeItem(prefix + label);
+      if (reserved) forgetWidget(reserved);
       showBanner("无法创建小组件");
       console.error(err);
     }
@@ -262,7 +282,7 @@ export function useDesktopWindows(
 
   return {
     isWidgetWindow,
-    createWidget: () => { void createWidget(); },
+    createWidget: (layout?: WidgetLayout) => { void createWidget(layout); },
     closeWidget: () => {
       if (current && isWidgetWindow) void current.close().catch(() => showBanner("无法关闭小组件"));
     },

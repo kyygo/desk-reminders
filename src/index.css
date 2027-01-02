@@ -103,3 +103,34 @@ input[type="range"].apple-slider::-webkit-slider-thumb:hover {
 .animate-fade-up {
   animation: fadeSlideUp 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* The transparent padding belongs to the desktop. Keep even fixed modal
+   backdrops inside the rounded panel, without a shadow cut off by the WebView. */
+.window-surface {
+  contain: paint;
+  isolation: isolate;
+}
+.widget-shell {
+  transition: opacity .18s ease;
+}
+.widget-shell.is-clear {
+  border-color: transparent;
+  text-shadow: 0 1px 3px #ffffffad;
+}
+.widget-shell.is-clear.light-ink { text-shadow: 0 1px 4px #000c; }
+.widget-shell.is-clear :is(.widget-toolbar, .widget-entry, .task-inspector) { text-shadow: none; }
+.widget-shell .task-title {
+  font-family: var(--task-font);
+  font-size: var(--task-size);
+  font-weight: var(--task-weight);
+  line-height: 1.45;
+}
+.widget-shell :is(.widget-toolbar, .widget-entry) { transition: opacity .15s ease; }
+.widget-shell.is-idle:not(:has(.task-inspector, :focus-visible, input:focus, textarea:focus, select:focus)) {
+  opacity: var(--idle-opacity);
+}
+.widget-shell.is-idle.auto-hide:not(:has(.task-inspector, :focus-visible, input:focus, textarea:focus, select:focus))
+  :is(.widget-toolbar, .widget-entry) { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .widget-shell, .widget-shell :is(.widget-toolbar, .widget-entry) { transition: none; }
+}

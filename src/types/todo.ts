@@ -1,4 +1,4 @@
-export type WidgetLayout = "standard" | "minimal" | "agenda";
+export type WidgetLayout = "standard" | "minimal" | "agenda" | "countdown";
 export type RepeatRule = "none" | "daily" | "weekdays" | "weekly" | "monthly";
 export type ViewMode = "widget" | "full";
 export type PinMode = "desktop" | "normal" | "top";
@@ -37,6 +37,8 @@ export interface ReminderTask {
   order: number;
   createdAt: number;
   notified: boolean;
+  advanceMinutes?: number[];
+  advanceSent?: number[];
   repeat?: RepeatRule;
   repeatDay?: number | null;
   sourceKey?: string;

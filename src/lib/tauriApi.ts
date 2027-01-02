@@ -118,6 +118,10 @@ export function onQuickAddOpened(cb: () => void): Promise<UnlistenFn> {
   });
 }
 
+export function onAdvanceTriggered(cb: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>("advance-triggered", event => cb(event.payload));
+}
+
 export function onReminderTriggered(cb: (title: string) => void): Promise<UnlistenFn> {
   return listen<string>("reminder-triggered", (event) => {
     cb(event.payload);

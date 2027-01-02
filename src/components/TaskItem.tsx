@@ -18,6 +18,7 @@ import {
   getTomorrowISO,
   isOverdue,
 } from "../lib/dateUtils";
+import { AdvancePicker, leadOptions } from "./AdvancePicker";
 import { repeatLabels } from "../lib/repeat";
 import type { ReminderList, ReminderTask, RepeatRule } from "../types/todo";
 
@@ -168,8 +169,9 @@ export function TaskItem({
         </button>
 
         {/* Main Content */}
+
         <div
-          className="flex-1 min-w-0 cursor-default"
+          className="task-copy flex-1 min-w-0 cursor-default"
           onDoubleClick={onToggleExpand}
         >
           <div className="flex items-baseline gap-1.5">
@@ -183,7 +185,7 @@ export function TaskItem({
               </span>
             )}
             <span
-              className={`text-[13.5px] leading-snug break-words select-text ${
+              className={`task-title text-[13.5px] leading-snug break-words select-text ${
                 checked
                   ? isDark
                     ? "line-through text-zinc-500"
@@ -226,6 +228,9 @@ export function TaskItem({
                   {dueText}
                 </span>
               )}
+              {!!task.advanceMinutes?.length && !checked && <span
+                title={"提前 " + leadOptions.filter(([minutes]) => task.advanceMinutes?.includes(minutes)).map(([,label]) => label).join("、") + " 提醒"}
+                className="inline-flex gap-1 items-center text-orange-500"><BellRing size={11}/>{task.advanceMinutes.length}</span>}
               {repeating && <span className="inline-flex items-center gap-1 text-[#5856D6]">
                 <Repeat2 size={11}/>{repeatLabels[task.repeat!]}
               </span>}
@@ -292,7 +297,7 @@ export function TaskItem({
       {/* Inline macOS Inspector Drawer */}
       {expanded && (
         <div
-          className={`mx-2 mb-2 mt-1 p-3 rounded-xl border space-y-2.5 animate-fade-up ${
+          className={`task-inspector mx-2 mb-2 mt-1 p-3 rounded-xl border space-y-2.5 animate-fade-up ${
             isDark
               ? "bg-[#2C2C30]/95 border-white/10 text-zinc-200"
               : "bg-white/95 border-black/8 text-zinc-800 shadow-sm"
@@ -402,6 +407,11 @@ export function TaskItem({
               />
             </div>
           </div>
+
+          {!task.completed && task.dueDate && task.dueTime && (
+            <AdvancePicker date={task.dueDate} time={task.dueTime} minutes={task.advanceMinutes ?? []}
+              repeating={repeating} isDark={isDark} onChange={advanceMinutes => onUpdate({ advanceMinutes })}/>
+          )}
 
           {!task.completed && <>
             <button type="button" aria-pressed={focused} onClick={() => onUpdate({ focusDate: focused ? null : getTodayISO() })}

@@ -1,4 +1,6 @@
 import {
+  Hourglass,
+  LockKeyhole,
   Layers,
   Maximize2,
   Minimize2,
@@ -19,6 +21,10 @@ interface TitleBarControlsProps {
   onOpenSettings: () => void;
   onQuickAdd: () => void;
   settingsOpen: boolean;
+  locked: boolean;
+  onUnlock: () => void;
+  countdown: boolean;
+  onCountdown: () => void;
   onCloseWidget?: () => void;
   title?: string;
 }
@@ -53,14 +59,14 @@ export function TitleBarControls({
   onOpenSettings,
   onQuickAdd,
   settingsOpen,
-  title, onCloseWidget,
+  title, onCloseWidget, locked, onUnlock, countdown, onCountdown,
 }: TitleBarControlsProps) {
   const pinMeta = PIN_META[pinMode];
 
   return (
     <div
-      data-tauri-drag-region
-      className={`flex items-center justify-between px-3.5 h-10 shrink-0 select-none ${
+      data-tauri-drag-region={locked ? undefined : ""}
+      className={`widget-toolbar flex items-center justify-between px-3.5 h-10 shrink-0 select-none ${
         isDark ? "text-zinc-300" : "text-zinc-600"
       }`}
     >
@@ -98,9 +104,11 @@ export function TitleBarControls({
           </span>
         </button>
 
+        {locked && <button type="button" onClick={onUnlock} title="解除窗口锁定"
+          className="cursor-pointer p-1 rounded-md hover:bg-zinc-500/15"><LockKeyhole size={13}/></button>}
         {title && (
           <span
-            data-tauri-drag-region
+            data-tauri-drag-region={locked ? undefined : ""}
             className={`ml-1.5 text-[12px] font-medium tracking-tight truncate max-w-[120px] ${
               isDark ? "text-zinc-400" : "text-zinc-500"
             }`}
@@ -111,10 +119,17 @@ export function TitleBarControls({
       </div>
 
       {/* Middle Draggable Spacer */}
-      <div data-tauri-drag-region className="flex-1 h-full cursor-default" />
+      <div data-tauri-drag-region={locked ? undefined : ""} className="flex-1 h-full cursor-default" />
 
       {/* Right: Compact Action Controls */}
       <div className="flex items-center gap-1">
+        <button type="button" onClick={onCountdown}
+          title={viewMode === "full" && api.isTauriEnv() ? "新建独立 DDL 倒计时" : countdown ? "返回待办列表" : "切换到 DDL 倒计时"}
+          aria-pressed={countdown}
+          className="size-6 rounded-lg grid place-items-center cursor-pointer hover:bg-zinc-500/15"
+          style={countdown ? { color: "var(--accent)", background: "color-mix(in srgb, var(--accent) 12%, transparent)" } : undefined}>
+          <Hourglass size={14} strokeWidth={2}/>
+        </button>
         <button
           type="button"
           onClick={onQuickAdd}

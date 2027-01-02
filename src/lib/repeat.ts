@@ -45,7 +45,7 @@ export function completeTask(data: StoreData, id: string, at: number, skip = fal
     const next: ReminderTask = {
       ...task, id: occurrenceId(id, due), dueDate: due, sourceKey: undefined, focusDate: null,
       repeatDay: task.repeat === "monthly" ? task.repeatDay ?? parseISODate(task.dueDate!).getDate() : null,
-      completed: false, completedAt: null, createdAt: at, notified: false, snoozeUntil: null,
+      completed: false, completedAt: null, createdAt: at, notified: false, snoozeUntil: null, advanceSent: [],
       steps: task.steps?.map(s => ({ ...s, done: false })),
     };
     tasks.push(next);
@@ -66,6 +66,7 @@ export function reopenTask(data: StoreData, id: string): StoreData {
     && child.title === generated.title && child.notes === generated.notes && child.dueDate === generated.dueDate
     && child.dueTime === generated.dueTime && child.listId === generated.listId && child.repeat === generated.repeat
     && !child.focusDate && child.flagged === generated.flagged && child.priority === generated.priority && !child.snoozeUntil
+    && JSON.stringify(child.advanceMinutes ?? []) === JSON.stringify(generated.advanceMinutes ?? [])
     && JSON.stringify(child.steps ?? []) === JSON.stringify(generated.steps ?? []);
   return { ...data, tasks: data.tasks.filter(t => !unchanged || t.id !== childId)
     .map(t => t.id === id ? { ...t, completed: false, completedAt: null,

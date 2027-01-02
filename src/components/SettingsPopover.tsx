@@ -1,363 +1,249 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  Bell, BookOpen, ChartNoAxesColumn, History, PanelsTopLeft, Rows2,
-  FolderOpen,
-  Keyboard,
-  Layers,
-  Monitor,
-  MonitorDown,
-  Moon,
-  Pin,
-  Power,
-  Sun,
-  Volume2,
-  VolumeX,
-  X,
+  Bell, BookOpen, ChartNoAxesColumn, Check, ChevronRight, Clock3, Dock, FolderOpen, History,
+  Hourglass, ImagePlus, Layers, ListChecks, LockKeyhole, Magnet, Monitor, MonitorDown, Moon,
+  MousePointer2, PanelsTopLeft, Pin, Plus, RotateCcw, Rows2, Sun, Trash2, X,
 } from "lucide-react";
 import * as api from "../lib/tauriApi";
-import {
-  SHORTCUT_PRESETS,
-  type AppSettings, type WidgetLayout,
-  type PinMode,
-  type ThemeMode,
-} from "../types/todo";
+import { SHORTCUT_PRESETS, type AppSettings, type PinMode, type WidgetLayout } from "../types/todo";
+import { accents, fonts, layouts, readWallpaper, surfaces, type Appearance } from "../lib/appearance";
+import "./settings.css";
 
 interface SettingsPopoverProps {
   open: boolean;
-  onClose: () => void;
+  extra: boolean;
   settings: AppSettings;
   isDark: boolean;
+  onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onSwitchPinMode: (mode: PinMode) => void;
   onChangeShortcut: (shortcut: string) => void;
   onShowBanner: (msg: string) => void;
   onOpenPanel: (panel: "markdown" | "review" | "history") => void;
-  onCreateWidget: () => void;
+  onCreateWidget: (layout: WidgetLayout) => void;
   onLayout: (value: WidgetLayout) => void;
   layout: WidgetLayout;
-  extra: boolean;
+  appearance: Appearance;
+  onAppearance: (patch: Partial<Appearance>) => void;
+  onReset: () => void;
+}
+
+const layoutIcons = { standard: ListChecks, minimal: Rows2, agenda: Clock3, countdown: Hourglass };
+type Tab = "desktop" | "look" | "general";
+
+function Toggle({ label, checked, set, icon }: {
+  label:string; checked:boolean; set:(next:boolean)=>void; icon?:React.ReactNode;
+}) {
+  return <button type="button" className="pref-row" role="switch" aria-checked={checked}
+    onClick={() => set(!checked)}>{icon}{label}<span className="pref-toggle"/></button>;
+}
+
+function Slider({ label, value, min, max, unit, set }: {
+  label:string; value:number; min:number; max:number; unit:string; set:(n:number)=>void;
+}) {
+  return <label className="pref-slider">
+    <span>{label}</span>
+    <input type="range" min={min} max={max} value={value} aria-label={label}
+      onChange={e => set(Number(e.target.value))}/>
+    <span className="text-right tabular-nums">{value}{unit}</span>
+  </label>;
 }
 
 export function SettingsPopover({
-  open,
-  onClose,
-  settings,
-  isDark,
-  onUpdateSettings,
-  onSwitchPinMode,
-  onChangeShortcut,
-  onShowBanner, onOpenPanel, onCreateWidget, layout, onLayout, extra,
+  open, extra, settings, isDark, onClose, onUpdateSettings, onSwitchPinMode, onChangeShortcut,
+  onShowBanner, onOpenPanel, onCreateWidget, layout, onLayout, appearance: a, onAppearance: apply, onReset,
 }: SettingsPopoverProps) {
-  const [autostart, setAutostartState] = useState(false);
-  const [dataPath, setDataPath] = useState("");
+  const [tab, setTab] = useState<Tab>("desktop");
+  const [autostart, setAutostart] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const widget = settings.viewMode === "widget";
+  const desktop = api.isTauriEnv();
+  const tabs = extra ? (["desktop","look"] as const) : (["desktop","look","general"] as const);
 
   useEffect(() => {
-    if (!open || !api.isTauriEnv()) return;
-    api.getAutostart().then(setAutostartState).catch(() => {});
-    api.getDataPath().then(setDataPath).catch(() => {});
-  }, [open]);
+    if (!open) return;
+    const onEscape = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || extra || !desktop) return;
+    api.getAutostart().then(setAutostart).catch(() => {});
+  }, [open, extra, desktop]);
 
   if (!open) return null;
-
-  const handleToggleAutostart = async () => {
-    if (!api.isTauriEnv()) return;
-    try {
-      const next = await api.setAutostart(!autostart);
-      setAutostartState(next);
-      onShowBanner(next ? "已开启开机自启" : "已关闭开机自启");
-    } catch (e) {
-      onShowBanner(String(e));
-    }
+  const updateImage = async (image: File) => {
+    setBusy(true);
+    try { apply({ photo: await readWallpaper(image), surface: "photo" }); }
+    catch (err) { onShowBanner(err instanceof Error ? err.message : "无法读取图片"); }
+    finally { setBusy(false); }
   };
-
-  const handleTestNotification = async () => {
-    if (!api.isTauriEnv()) {
-      onShowBanner("浏览器预览模式：请在桌面客户端测试 Windows 原生通知");
-      return;
-    }
-    try {
-      await api.sendTestNotification();
-    } catch (e) {
-      onShowBanner(String(e));
-    }
-  };
-
-  const panelBg = isDark
-    ? "bg-[#242428]/96 border-white/12 text-zinc-100"
-    : "bg-white/96 border-black/10 text-zinc-800";
-  const subtleBg = isDark ? "bg-white/6" : "bg-zinc-100/90";
-  const mutedText = isDark ? "text-zinc-400" : "text-zinc-500";
-
-  const themes: { id: ThemeMode; label: string; icon: React.ReactNode }[] = [
-    { id: "light", label: "浅色", icon: <Sun size={12} /> },
-    { id: "dark", label: "深色", icon: <Moon size={12} /> },
-    { id: "system", label: "自动", icon: <Monitor size={12} /> },
-  ];
-
-  const pinModes: { id: PinMode; label: string; icon: React.ReactNode }[] = [
-    { id: "desktop", label: "贴桌面", icon: <MonitorDown size={12} /> },
-    { id: "normal", label: "普通", icon: <Layers size={12} /> },
-    { id: "top", label: "置顶", icon: <Pin size={12} /> },
-  ];
+  const openWidget = (value: WidgetLayout) => onCreateWidget(value);
+  const showError = (e: unknown) => onShowBanner(String(e));
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-end p-2.5 pt-11"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className={`w-[286px] max-h-[calc(100vh-56px)] overflow-y-auto rounded-2xl border shadow-2xl backdrop-blur-2xl p-3.5 space-y-3.5 animate-fade-up ${panelBg}`}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <span className="text-[13px] font-semibold tracking-tight">
-            {extra ? "小组件设置" : "桌面与待办设置"}
-          </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer ${
-              isDark ? "hover:bg-white/10" : "hover:bg-black/6"
-            }`}
-          >
-            <X size={13} />
-          </button>
+    <div className="absolute inset-0 z-50 flex items-start justify-end p-1.5 bg-black/5"
+      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <section role="dialog" aria-label="设置" className={"prefs animate-fade-up " + (isDark ? "prefs-dark" : "")}>
+        <header className="flex items-center justify-between mb-2.5">
+          <h2 className="font-semibold text-[14px]">{extra ? "小组件设置" : "桌面与待办设置"}</h2>
+          <button type="button" autoFocus onClick={onClose} className="pref-close" aria-label="关闭设置"><X size={14}/></button>
+        </header>
+        <div className="pref-segment" aria-label="设置分类">
+          {tabs.map(t => <button type="button" key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
+            {{desktop:"桌面", look:"外观", general:"通用"}[t]}
+          </button>)}
         </div>
-
-        <div className={"rounded-xl p-1 text-[12px] " + subtleBg}>
-          {settings.viewMode === "widget" && <div className="px-2 py-1.5">
-            <p className="flex gap-2 items-center mb-2"><Rows2 size={14} className="text-indigo-500"/>小组件布局</p>
-            <div className="grid grid-cols-3 gap-1 text-[11.5px]">
-              {([["standard","标准"],["minimal","极简"],["agenda","日程"]] as const).map(([key,label]) =>
-                <button key={key} type="button" aria-pressed={layout === key} onClick={() => onLayout(key)}
-                  className={"py-1.5 rounded-lg cursor-pointer " + (layout === key ? "bg-blue-500 text-white" : mutedText)}>
-                  {label}
+        <div key={tab} className="pref-scroll">
+          {tab === "desktop" && <>
+            {widget && <>
+              <h3>小组件布局</h3>
+              <div className="pref-grid grid-cols-4">
+                {(Object.keys(layouts) as WidgetLayout[]).map(k => {
+                  const Icon = layoutIcons[k];
+                  return <button type="button" key={k} aria-pressed={layout === k} onClick={() => onLayout(k)}>
+                    <Icon size={17} strokeWidth={1.8}/>{layouts[k]}
+                  </button>;
+                })}
+              </div>
+            </>}
+            {desktop && <div className="pref-block mt-2">
+              <button type="button" className="pref-row" onClick={() => openWidget("countdown")}>
+                <Hourglass size={15} className="text-orange-500"/>新建独立 DDL 倒计时<Plus size={14} className="ml-auto"/>
+              </button>
+              {(!widget || layout !== "countdown") && <button type="button" className="pref-row"
+                onClick={() => openWidget(widget ? layout : "standard")}>
+                <PanelsTopLeft size={15} className="text-blue-500"/>将当前视图放到新小组件<Plus size={14} className="ml-auto"/>
+              </button>}
+            </div>}
+            <h3>窗口层级</h3>
+            <div className="pref-segment">
+              {([["desktop","贴桌面",MonitorDown],["normal","普通",Layers],["top","置顶",Pin]] as const).map(([key,label,Icon]) =>
+                <button type="button" key={key} onClick={() => onSwitchPinMode(key)} aria-pressed={settings.pinMode === key}>
+                  <Icon size={13}/>{label}
                 </button>)}
             </div>
-          </div>}
-          {api.isTauriEnv() && <button type="button" onClick={onCreateWidget}
-            className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
-            <PanelsTopLeft size={14} className="text-blue-500"/>将当前视图放到新小组件
-          </button>}
-          {!extra && <>
-            <button type="button" onClick={() => onOpenPanel("markdown")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
-              <BookOpen size={14} className="text-violet-500"/>Obsidian 笔记同步
-            </button>
-            <button type="button" onClick={() => onOpenPanel("review")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
-              <ChartNoAxesColumn size={14} className="text-emerald-500"/>完成统计
-            </button>
-            {api.isTauriEnv() && <button type="button" onClick={() => onOpenPanel("history")} className="w-full flex items-center gap-2 p-2 hover:bg-blue-500/10 cursor-pointer rounded-lg">
-              <History size={14} className="text-orange-500"/>备份与恢复
-            </button>}
+            {widget && <>
+              <h3>窗口交互</h3>
+              <div className="pref-block">
+                <Toggle icon={<Dock size={14}/>} label="自动隐藏工具栏" checked={a.autoHide} set={autoHide => apply({autoHide})}/>
+                <Toggle icon={<MousePointer2 size={14}/>} label="鼠标移开时淡化" checked={a.fade} set={fade => apply({fade})}/>
+                {a.fade && <Slider label="移开后可见度" min={25} max={95} unit="%" value={a.idleOpacity}
+                  set={idleOpacity => apply({idleOpacity})}/>}
+                <Toggle icon={<Magnet size={14}/>} label="边缘吸附" checked={a.snap} set={snap => apply({snap})}/>
+                <Toggle icon={<LockKeyhole size={14}/>} label="锁定位置和大小" checked={a.locked} set={locked => apply({locked})}/>
+              </div>
+              <p className="pref-note">各小组件独立保存。将鼠标移入窗口即可显示工具栏。</p>
+            </>}
+            {!widget && <p className="pref-note">切换到小组件后可设置边缘吸附、自动淡化和锁定。</p>}
+          </>}
+
+          {tab === "look" && <>
+            {!extra && <>
+              <h3>主题 · 所有窗口</h3>
+              <div className="pref-segment">
+                {([["light","浅色",Sun],["dark","深色",Moon],["system","自动",Monitor]] as const).map(([key,label,Icon]) =>
+                  <button type="button" key={key} aria-pressed={settings.theme === key} onClick={() => onUpdateSettings({theme:key})}>
+                    <Icon size={13}/>{label}
+                  </button>)}
+              </div>
+            </>}
+            {widget && <>
+              <h3>背景 · 当前小组件</h3>
+              <div className="pref-grid grid-cols-3">
+                {(Object.keys(surfaces) as Appearance["surface"][]).map(surface =>
+                  <button type="button" key={surface} aria-pressed={a.surface === surface}
+                    onClick={() => surface === "photo" && !a.photo ? file.current?.click() : apply({surface})}>
+                    {surfaces[surface]}
+                  </button>)}
+              </div>
+              <input type="file" hidden aria-label="选择背景图片" ref={file} accept="image/jpeg,image/png,image/webp"
+                onChange={e => {
+                  const selected = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (selected) void updateImage(selected);
+                }}/>
+              {a.surface === "acrylic" && <p className="pref-note">使用系统磨砂效果，显示效果取决于 Windows 版本和透明效果设置。</p>}
+              {a.surface === "photo" && <div className="pref-block mt-2 flex">
+                <button type="button" className="pref-row" disabled={busy} onClick={() => file.current?.click()}>
+                  <ImagePlus size={14}/>{busy ? "正在处理…" : "更换本地图片"}
+                </button>
+                <button type="button" aria-label="移除背景图片" className="p-2" onClick={() => apply({photo:"",surface:"plain"})}><Trash2 size={14}/></button>
+              </div>}
+              {(a.surface === "solid" || a.surface === "gradient") &&
+                <label className="pref-row mt-1">背景色<input type="color" value={a.background} aria-label="背景色"
+                  className="ml-auto" onChange={e => apply({background:e.target.value})}/></label>}
+              <h3>文字配色</h3>
+              <div className="pref-segment">
+                {([["system","跟随主题"],["dark","深色文字"],["light","浅色文字"]] as const).map(([ink,label]) =>
+                  <button type="button" key={ink} aria-pressed={a.ink === ink} onClick={() => apply({ink})}>{label}</button>)}
+              </div>
+            </>}
+            <div className="pref-block mt-3">
+              {(!widget || a.surface !== "clear") &&
+                <Slider label="背景不透明度" min={38} max={100} unit="%" value={Math.round(settings.opacity * 100)}
+                  set={v => onUpdateSettings({opacity:v/100})}/>}
+              {widget && a.surface !== "clear" && <Slider label="圆角" min={0} max={32} unit=" px" value={a.radius} set={radius => apply({radius})}/>}
+            </div>
+            {widget && <>
+              <h3>强调色</h3>
+              <div className="flex justify-between items-center">
+                {accents.map((color,i) => <button key={color} type="button" aria-label={["海蓝","靛蓝","紫色","玫红","橙色","青色","绿色"][i]}
+                  aria-pressed={a.accent === color} className="pref-dot" style={{background:color}} onClick={() => apply({accent:color})}>
+                  {a.accent === color && <Check size={14} strokeWidth={2.7}/>}
+                </button>)}
+                <input type="color" aria-label="自定义强调色" value={a.accent} onChange={e => apply({accent:e.target.value})}/>
+              </div>
+              <h3>任务文字</h3>
+              <div className="pref-block">
+                <div className="flex gap-2 p-2">
+                  <select value={a.font} aria-label="字体" onChange={e => apply({font:e.target.value as Appearance["font"]})}>
+                    {Object.entries(fonts).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                  <select value={a.weight} aria-label="字重" onChange={e => apply({weight:Number(e.target.value)})}>
+                    {[400,500,600,700].map((v,i) => <option key={v} value={v}>{["常规","适中","半粗","粗体"][i]}</option>)}
+                  </select>
+                </div>
+                <Slider label="字号" value={a.size} min={12} max={19} unit=" px" set={size => apply({size})}/>
+              </div>
+              <button type="button" className="pref-row mt-2 opacity-80" onClick={onReset}>
+                <RotateCcw size={13}/>恢复当前组件默认外观与交互
+              </button>
+            </>}
+          </>}
+
+          {tab === "general" && <>
+            <h3>任务与数据</h3>
+            <div className="pref-block">
+              {([["markdown","Obsidian 笔记同步",BookOpen],["review","完成统计",ChartNoAxesColumn],["history","备份与恢复",History]] as const)
+                .filter(([k]) => k !== "history" || desktop)
+                .map(([k,name,Icon]) => <button type="button" key={k} className="pref-row" onClick={() => onOpenPanel(k)}>
+                  <Icon size={15}/>{name}<ChevronRight size={13} className="ml-auto opacity-50"/>
+                </button>)}
+            </div>
+            <h3>全局速记快捷键</h3>
+            <div className="pref-grid grid-cols-2">
+              {SHORTCUT_PRESETS.map(preset => <button type="button" key={preset.value}
+                aria-pressed={settings.globalShortcut === preset.value} onClick={() => onChangeShortcut(preset.value)}>
+                {preset.label}
+              </button>)}
+            </div>
+            <h3>系统</h3>
+            <div className="pref-block">
+              <Toggle label="完成与提醒提示音" checked={settings.soundEnabled} set={soundEnabled => onUpdateSettings({soundEnabled})}/>
+              {desktop && <>
+                <Toggle label="开机自动启动" checked={autostart} set={v => {
+                  api.setAutostart(v).then(setAutostart).catch(showError);
+                }}/>
+                <button type="button" className="pref-row" onClick={() => api.sendTestNotification().catch(showError)}><Bell size={14}/>测试通知</button>
+                <button type="button" className="pref-row" onClick={() => api.openDataFolder().catch(showError)}><FolderOpen size={14}/>数据目录</button>
+              </>}
+            </div>
           </>}
         </div>
-
-        {/* Opacity Slider */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className={mutedText}>窗口透明度</span>
-            <span className="font-medium tabular-nums">
-              {Math.round(settings.opacity * 100)}%
-            </span>
-          </div>
-          <input
-            type="range"
-            min={0.38}
-            max={1}
-            step={0.02}
-            value={settings.opacity}
-            onChange={(e) =>
-              onUpdateSettings({ opacity: parseFloat(e.target.value) })
-            }
-            className="w-full apple-slider"
-            style={{
-              background: `linear-gradient(to right, #007AFF 0%, #007AFF ${
-                ((settings.opacity - 0.38) / 0.62) * 100
-              }%, ${isDark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)"} ${
-                ((settings.opacity - 0.38) / 0.62) * 100
-              }%, ${isDark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)"} 100%)`,
-            }}
-          />
-        </div>
-
-        {/* Theme */}
-        <div hidden={extra} className="space-y-1.5">
-          <span className={`text-[12px] block ${mutedText}`}>主题风格</span>
-          <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${subtleBg}`}>
-            {themes.map((item) => {
-              const active = settings.theme === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({ theme: item.id })}
-                  className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11.5px] font-medium transition-all cursor-pointer ${
-                    active
-                      ? isDark
-                        ? "bg-white/16 text-white shadow-sm"
-                        : "bg-white text-zinc-900 shadow-sm"
-                      : mutedText
-                  }`}
-                >
-                  {item.icon}
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Window Z-Order */}
-        <div className="space-y-1.5">
-          <span className={`text-[12px] block ${mutedText}`}>桌面层级</span>
-          <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${subtleBg}`}>
-            {pinModes.map((item) => {
-              const active = settings.pinMode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSwitchPinMode(item.id)}
-                  className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11.5px] font-medium transition-all cursor-pointer ${
-                    active
-                      ? isDark
-                        ? "bg-white/16 text-white shadow-sm"
-                        : "bg-white text-zinc-900 shadow-sm"
-                      : mutedText
-                  }`}
-                >
-                  {item.icon}
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {!extra && <>
-        {/* Global Shortcut */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className={`flex items-center gap-1 ${mutedText}`}>
-              <Keyboard size={12} /> 全局速记快捷键
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {SHORTCUT_PRESETS.map((preset) => {
-              const active = settings.globalShortcut === preset.value;
-              return (
-                <button
-                  key={preset.value}
-                  type="button"
-                  onClick={() => onChangeShortcut(preset.value)}
-                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
-                    active
-                      ? "bg-[#007AFF] text-white border-[#007AFF]"
-                      : isDark
-                      ? "border-white/10 bg-white/4 text-zinc-300 hover:bg-white/10"
-                      : "border-black/8 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Toggles */}
-        <div className={`rounded-xl p-2 space-y-1.5 ${subtleBg}`}>
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateSettings({ soundEnabled: !settings.soundEnabled })
-            }
-            className="w-full flex items-center justify-between px-1.5 py-1 text-[12px] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              {settings.soundEnabled ? (
-                <Volume2 size={13} className="text-[#007AFF]" />
-              ) : (
-                <VolumeX size={13} className={mutedText} />
-              )}
-              完成与提醒提示音
-            </span>
-            <span
-              className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center ${
-                settings.soundEnabled
-                  ? "bg-[#34C759] justify-end"
-                  : isDark
-                  ? "bg-white/20 justify-start"
-                  : "bg-black/20 justify-start"
-              }`}
-            >
-              <span className="w-3.5 h-3.5 rounded-full bg-white shadow-sm" />
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleAutostart}
-            className="w-full flex items-center justify-between px-1.5 py-1 text-[12px] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <Power
-                size={13}
-                className={autostart ? "text-[#34C759]" : mutedText}
-              />
-              开机自动启动
-            </span>
-            <span
-              className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center ${
-                autostart
-                  ? "bg-[#34C759] justify-end"
-                  : isDark
-                  ? "bg-white/20 justify-start"
-                  : "bg-black/20 justify-start"
-              }`}
-            >
-              <span className="w-3.5 h-3.5 rounded-full bg-white shadow-sm" />
-            </span>
-          </button>
-        </div>
-
-        {/* Actions */}
-        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-          <button
-            type="button"
-            onClick={handleTestNotification}
-            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl text-[11.5px] font-medium transition-colors cursor-pointer ${
-              isDark
-                ? "bg-white/8 hover:bg-white/14 text-zinc-200"
-                : "bg-zinc-100 hover:bg-zinc-200/80 text-zinc-700"
-            }`}
-          >
-            <Bell size={12} className="text-[#FF9500]" />
-            测试通知
-          </button>
-          <button
-            type="button"
-            onClick={() => api.openDataFolder().catch(() => {})}
-            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl text-[11.5px] font-medium transition-colors cursor-pointer ${
-              isDark
-                ? "bg-white/8 hover:bg-white/14 text-zinc-200"
-                : "bg-zinc-100 hover:bg-zinc-200/80 text-zinc-700"
-            }`}
-          >
-            <FolderOpen size={12} className="text-[#007AFF]" />
-            数据目录
-          </button>
-        </div>
-
-        {dataPath && (
-          <p className={`text-[10px] leading-relaxed break-all ${mutedText}`}>
-            本地数据：{dataPath}
-          </p>
-        )}
-        </>}
-      </div>
+      </section>
     </div>
   );
 }

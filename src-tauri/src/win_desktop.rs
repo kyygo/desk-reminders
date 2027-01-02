@@ -43,6 +43,118 @@ pub fn set_widget_pin(window: WebviewWindow, mode: String) -> Result<(), String>
     apply_pin_mode(&window, &mode)
 }
 
+// CSS clips WebView content, but the acrylic backdrop belongs to the HWND.
+// Only a widget using native glass needs a window region.
+#[tauri::command]
+pub fn set_glass_radius(window: WebviewWindow, radius: u32) -> Result<(), String> {
+    if window.label() != "main" && widget_slot(window.label()).is_none() {
+        return Err("此窗口不支持磨砂效果".into());
+    }
+    #[cfg(windows)]
+    glass::apply(&window, radius.min(32))?;
+    #[cfg(not(windows))]
+    let _ = radius;
+    Ok(())
+}
+
+#[cfg(windows)]
+mod glass {
+    use tauri::WebviewWindow;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN};
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SIZE_MINIMIZED, WM_DPICHANGED, WM_NCDESTROY, WM_SIZE,
+    };
+
+    const CLIP_ID: usize = 0xD35C_2027;
+
+    fn region(width: i32, height: i32, radius: u32, dpi: u32) -> HRGN {
+        // CSS pixels are logical. GDI expects a physical ellipse diameter.
+        let diameter = (2.0 * radius as f64 * dpi as f64 / 96.0).round() as i32;
+        unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) }
+    }
+
+    unsafe fn update(hwnd: HWND, radius: u32) -> bool {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return false;
+        }
+        let mask = region(
+            r.right - r.left,
+            r.bottom - r.top,
+            radius,
+            GetDpiForWindow(hwnd),
+        );
+        if mask.is_null() {
+            return false;
+        }
+        // On success Windows owns the region and releases the previous one.
+        if SetWindowRgn(hwnd, mask, 1) == 0 {
+            DeleteObject(mask);
+            return false;
+        }
+        true
+    }
+
+    unsafe extern "system" fn clip_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        radius: usize,
+    ) -> LRESULT {
+        if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(clip_proc), id);
+        }
+        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (msg == WM_SIZE && wparam != SIZE_MINIMIZED as usize) || msg == WM_DPICHANGED {
+            update(hwnd, radius as u32);
+        }
+        result
+    }
+
+    pub fn apply(window: &WebviewWindow, radius: u32) -> Result<(), String> {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
+        // A second registration updates the per-window radius without
+        // accumulating callbacks, even while dragging the radius slider.
+        let ok = unsafe {
+            if radius == 0 {
+                RemoveWindowSubclass(hwnd, Some(clip_proc), CLIP_ID);
+                SetWindowRgn(hwnd, std::ptr::null_mut(), 1) != 0
+            } else {
+                SetWindowSubclass(hwnd, Some(clip_proc), CLIP_ID, radius as usize) != 0
+                    && update(hwnd, radius)
+            }
+        };
+        ok.then_some(()).ok_or_else(|| "无法设置磨砂区域".into())
+    }
+
+    #[test]
+    fn glass_clips_four_corners_but_keeps_straight_edges_at_multiple_scales() {
+        use windows_sys::Win32::Graphics::Gdi::PtInRegion;
+        for (width, height, dpi) in [(368, 540, 96), (375, 450, 120), (600, 720, 192)] {
+            let mask = region(width, height, 32, dpi);
+            assert!(!mask.is_null());
+            unsafe {
+                for x in [0, width - 1] {
+                    for y in [0, height - 1] {
+                        assert_eq!(PtInRegion(mask, x, y), 0);
+                    }
+                    assert_ne!(PtInRegion(mask, x, height / 2), 0);
+                }
+                for y in [0, height - 1] {
+                    assert_ne!(PtInRegion(mask, width / 2, y), 0);
+                }
+                assert_eq!(PtInRegion(mask, 10, 10) != 0, dpi == 96);
+                DeleteObject(mask);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use tauri::WebviewWindow;

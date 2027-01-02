@@ -117,7 +117,7 @@ export function WidgetView({
       return {
         title: l?.name || "提醒事项",
         subtitle: getChineseWeekdayToday(),
-        color: l?.color || "#007AFF",
+        color: l?.color || "var(--accent, #007AFF)",
       };
     }
     switch (selection.id) {
@@ -143,7 +143,7 @@ export function WidgetView({
         return { title: "已完成", subtitle: getChineseWeekdayToday(), color: "#34C759" };
       case "today":
       default:
-        return { title: "今天", subtitle: getChineseWeekdayToday(), color: "#007AFF" };
+        return { title: "今天", subtitle: getChineseWeekdayToday(), color: "var(--accent, #007AFF)" };
     }
   }, [clock, isDark, listMap, selectedDate, selection]);
 
@@ -182,7 +182,7 @@ export function WidgetView({
       count: number;
       color: string;
     }[] = [
-      { key: "smart:today", sel: { type: "smart", id: "today" }, label: "今天", count: counts.today, color: "#007AFF" },
+      { key: "smart:today", sel: { type: "smart", id: "today" }, label: "今天", count: counts.today, color: "var(--accent, #007AFF)" },
       {
         key: "smart:calendar",
         sel: { type: "smart", id: "calendar" },
@@ -493,7 +493,7 @@ export function WidgetView({
       {/* Compact Bottom Quick Add with Popover Date Picker */}
       <form
         onSubmit={handleSubmit}
-        className={`relative px-3 py-2.5 border-t shrink-0 ${
+        className={`widget-entry relative px-3 py-2.5 border-t shrink-0 ${
           isDark ? "border-white/8" : "border-black/[0.06]"
         }`}
       >

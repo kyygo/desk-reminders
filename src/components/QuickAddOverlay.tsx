@@ -148,7 +148,7 @@ export function QuickAddOverlay() {
           if (event.key === "Escape" && !event.nativeEvent.isComposing) close();
         }}
         className={
-          "w-full max-h-full rounded-[20px] border shadow-[0_10px_24px_rgba(0,0,0,0.18)] backdrop-blur-2xl overflow-y-auto " +
+          "w-full max-h-full rounded-[20px] border overflow-y-auto " +
           (isDark
             ? "bg-[#232327]/95 border-white/14 text-zinc-100 [color-scheme:dark]"
             : "bg-white/95 border-black/10 text-zinc-800")

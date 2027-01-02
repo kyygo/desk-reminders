@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { CountdownView } from "./components/CountdownView";
+import { useWidgetAppearance } from "./hooks/useWidgetAppearance";
+import { fontStacks, widgetBackground } from "./lib/appearance";
+import { useState, type CSSProperties } from "react";
 import { useDesktopWindows } from "./hooks/useDesktopWindows";
 import { MarkdownSync } from "./components/MarkdownSync";
 import { WeeklyReview } from "./components/WeeklyReview";
@@ -12,12 +15,12 @@ import { TitleBarControls } from "./components/TitleBarControls";
 import { WidgetView } from "./components/WidgetView";
 import { useRemindersStore } from "./hooks/useRemindersStore";
 import * as api from "./lib/tauriApi";
-import type { PinMode, ReminderList, WidgetLayout } from "./types/todo";
+import type { PinMode, ReminderList } from "./types/todo";
 
 export function App() {
   const {
     store, clock, loadError, saveError, clearSaveError, reminder, dismissReminder, snooze, importTasks, skipTask,
-    isDark,
+    isDark: themeDark,
     selection,
     setSelection,
     selectedDate,
@@ -50,14 +53,15 @@ export function App() {
   const [listModalOpen, setListModalOpen] = useState(false);
   const [editingList, setEditingList] = useState<ReminderList | null>(null);
 
-  const desktop = useDesktopWindows(store, selection, selectedDate, setSelectedDate, setSelection, showBanner);
-  const extra = desktop.isWidgetWindow;
   const [panel, setPanel] = useState<"markdown" | "review" | "history" | null>(null);
-  const layoutKey = "desk-reminders.layout." + api.windowLabel();
-  const [layout, setLayout] = useState<WidgetLayout>(() => {
-    const raw = localStorage.getItem(layoutKey);
-    return raw === "minimal" || raw === "agenda" ? raw : "standard";
-  });
+  const widget = !!store && (!api.isMainWindow() || store.settings.viewMode === "widget");
+  const look = useWidgetAppearance(widget, showBanner);
+  const { layout, appearance } = look;
+  const isDark = widget && appearance.ink !== "system" ? appearance.ink === "light" : themeDark;
+  const locked = widget && appearance.locked;
+  const desktop = useDesktopWindows(store, selection, selectedDate, setSelectedDate, setSelection, showBanner,
+    { snap: widget && appearance.snap, locked, layout });
+  const extra = desktop.isWidgetWindow;
   if (!store) {
     return loadError ? <div className="p-5 rounded-xl bg-white text-zinc-800 text-sm">
       <p>无法加载待办，已暂停编辑。</p><p className="my-2 break-all">{loadError}</p>
@@ -71,6 +75,19 @@ export function App() {
   const applyPin = extra ? desktop.setWidgetPin : switchPinMode;
   const openPanel = (next: typeof panel) => { setSettingsOpen(false); setPanel(next); };
   const opacity = settings.opacity;
+  const idle = look.idle && !settingsOpen && !listModalOpen && !panel && !saveError && !reminder && !undoToast && !statusBanner;
+  const shellClasses = widget ? [
+    "widget-shell", appearance.surface === "clear" && "is-clear",
+    isDark && "light-ink", idle && "is-idle", appearance.autoHide && "auto-hide",
+  ].filter(Boolean).join(" ") : "";
+  const shellStyle: CSSProperties = widget ? {
+    borderRadius: appearance.radius,
+    "--accent": appearance.accent,
+    "--task-font": fontStacks[appearance.font],
+    "--task-size": appearance.size + "px",
+    "--task-weight": appearance.weight,
+    "--idle-opacity": appearance.fade ? appearance.idleOpacity / 100 : 1,
+  } as CSSProperties : {};
 
   // Dynamic glass alpha controlled smoothly by the user's opacity slider
   const mainBg = isDark
@@ -99,15 +116,20 @@ export function App() {
   };
 
   return (
-    <div className="h-full w-full p-1.5 bg-transparent">
+    <div className={"h-full w-full bg-transparent " + (widget && appearance.surface === "acrylic" ? "" : "p-1.5")}
+      {...(widget ? look.interactions : {})}>
       <div
-        className={`relative h-full w-full rounded-[20px] overflow-hidden flex flex-col border ${
+        className={`window-surface ${shellClasses} relative h-full w-full rounded-[20px] overflow-hidden flex flex-col border ${
           isDark
-            ? "border-white/[0.14] shadow-[0_12px_36px_rgba(0,0,0,0.45)] text-zinc-100"
-            : "border-black/[0.10] shadow-[0_12px_36px_rgba(15,23,42,0.16)] text-zinc-800"
+            ? "border-white/[0.14] text-zinc-100"
+            : "border-black/[0.10] text-zinc-800"
         }`}
-        style={{ backgroundColor: mainBg }}
+        style={widget ? shellStyle : { backgroundColor: mainBg }}
       >
+        {widget && <div aria-hidden="true" className="absolute inset-0 pointer-events-none -z-10"
+          style={{ background: widgetBackground(appearance, isDark, opacity),
+            opacity: ["photo","gradient"].includes(appearance.surface) ? opacity : 1 }}/>}
+
         {/* Top macOS Draggable Title Bar */}
         <TitleBarControls
           viewMode={settings.viewMode}
@@ -119,11 +141,27 @@ export function App() {
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onQuickAdd={handleOpenQuickAdd}
           settingsOpen={settingsOpen}
+          locked={locked}
+          onUnlock={() => look.update({ locked: false })}
+          countdown={widget && layout === "countdown"}
+          onCountdown={() => {
+            if (widget) look.toggleCountdown();
+            else if (api.isTauriEnv()) desktop.createWidget("countdown");
+            else { look.chooseLayout("countdown"); switchViewMode("widget"); }
+          }}
           title={settings.viewMode === "full" ? "DeskReminders" : undefined}
         />
 
         {/* Dual Mode Body */}
-        {settings.viewMode === "widget" ? (
+        {widget && layout === "countdown" ? (
+          <CountdownView
+            tasks={tasks} lists={lists} isDark={isDark} windowKey={api.windowLabel()}
+            pendingCompleteIds={pendingCompleteIds}
+            onAddTask={addTask} onToggleComplete={toggleTaskComplete}
+            onUpdateTask={updateTask} onDeleteTask={deleteTask}
+            onSkipTask={skipTask} onSnooze={snooze}
+          />
+        ) : widget ? (
           <WidgetView
             lists={lists}
             tasks={tasks}
@@ -239,9 +277,9 @@ export function App() {
 
         {/* Subtle Status Notification Banner */}
         {statusBanner && (
-          <div className="absolute top-11 left-1/2 -translate-x-1/2 z-[80] pointer-events-none animate-fade-up">
+          <div className="absolute top-11 w-max max-w-[96%] left-1/2 -translate-x-1/2 z-[80] pointer-events-none animate-fade-up">
             <div
-              className={`px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-xl whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-xl text-center break-words ${
                 isDark
                   ? "bg-[#2E2E34]/95 border-white/12 text-zinc-100"
                   : "bg-zinc-900/88 border-white/10 text-white"
@@ -257,7 +295,7 @@ export function App() {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           settings={settings}
-          isDark={isDark}
+          isDark={themeDark}
           onUpdateSettings={patch => {
             if (extra && patch.opacity !== undefined) desktop.setWidgetOpacity(patch.opacity);
             else updateSettings(patch);
@@ -266,11 +304,15 @@ export function App() {
           onOpenPanel={openPanel}
           extra={extra}
           layout={layout}
-          onLayout={next => {
-            localStorage.setItem(layoutKey, next);
-            setLayout(next);
+          onLayout={look.chooseLayout}
+          appearance={appearance}
+          onAppearance={look.update}
+          onReset={() => {
+            look.reset();
+            if (extra) desktop.setWidgetOpacity(0.9);
+            else updateSettings({ opacity: 0.9 });
           }}
-          onCreateWidget={() => { setSettingsOpen(false); desktop.createWidget(); }}
+          onCreateWidget={value => { setSettingsOpen(false); desktop.createWidget(value); }}
           onChangeShortcut={changeGlobalShortcut}
           onShowBanner={showBanner}
         />

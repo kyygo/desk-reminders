@@ -37,10 +37,12 @@ impl StoreChanges {
             .enumerate()
             .map(|(i, task)| (task.id.clone(), i))
             .collect();
-        for task in self.tasks {
+        for mut task in self.tasks {
             if let Some(i) = indexes.get(&task.id) {
+                crate::advance::normalize(&mut task, Some(&next.tasks[*i]));
                 next.tasks[*i] = task;
             } else {
+                crate::advance::normalize(&mut task, None);
                 indexes.insert(task.id.clone(), next.tasks.len());
                 next.tasks.push(task);
             }
@@ -92,12 +94,22 @@ mod tests {
         let mut old = serde_json::to_value(StoreData::default()).unwrap();
         old.as_object_mut().unwrap().remove("revision");
         for t in old["tasks"].as_array_mut().unwrap() {
-            for key in ["repeat", "steps", "repeatDay", "snoozeUntil", "focusDate"] {
+            for key in [
+                "repeat",
+                "steps",
+                "repeatDay",
+                "snoozeUntil",
+                "focusDate",
+                "advanceMinutes",
+                "advanceSent",
+            ] {
                 t.as_object_mut().unwrap().remove(key);
             }
         }
         let parsed: StoreData = serde_json::from_value(old).unwrap();
         assert_eq!(parsed.revision, 0);
         assert!(parsed.tasks[0].steps.is_empty());
+        assert!(parsed.tasks[0].advance_minutes.is_empty());
+        assert!(parsed.tasks[0].advance_sent.is_empty());
     }
 }

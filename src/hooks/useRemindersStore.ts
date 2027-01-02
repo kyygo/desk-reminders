@@ -142,6 +142,11 @@ export function useRemindersStore() {
         if (!mounted) return;
         if (api.isMainWindow()) {
           await subscribe(api.onStoreError(msg => setSaveError(msg)));
+          await subscribe(api.onAdvanceTriggered(message => {
+            if (!mounted) return;
+            if (storeRef.current?.settings.soundEnabled) playReminderBell();
+            showBanner(message);
+          }));
           await subscribe(api.onReminderTriggered(id => {
             if (!mounted) return;
             if (storeRef.current?.settings.soundEnabled) playReminderBell();
@@ -275,6 +280,7 @@ export function useRemindersStore() {
       listId?: string;
       dueDate?: string | null;
       dueTime?: string | null;
+      advanceMinutes?: number[];
       flagged?: boolean;
       priority?: 0 | 1 | 2 | 3;
     }) => {
@@ -313,6 +319,8 @@ export function useRemindersStore() {
           completedAt: null,
           dueDate,
           dueTime: input.dueTime ?? null,
+          advanceMinutes: dueDate && input.dueTime ? input.advanceMinutes ?? [] : [],
+          advanceSent: [],
           flagged,
           priority: input.priority ?? 0,
           order: minOrder - 1,
@@ -349,7 +357,8 @@ export function useRemindersStore() {
           return {
             ...t,
             ...patch,
-            ...(resetNotified ? { snoozeUntil: null } : {}),
+            ...(resetNotified ? { snoozeUntil: null, advanceSent: [] } : {}),
+            ...(patch.dueTime === null || patch.dueDate === null ? { advanceMinutes: [] } : {}),
             ...(patch.dueDate === null ? { repeat: "none" as const, dueTime: null } : {}),
             ...(patch.dueDate !== undefined || patch.repeat !== undefined ? { repeatDay: null } : {}),
             notified: resetNotified ? false : patch.notified ?? t.notified,
