@@ -8,7 +8,8 @@ export function includesTask(t: ReminderTask, selection: ActiveSelection, today:
     case "scheduled": return Boolean(t.dueDate);
     case "flagged": return t.flagged;
     case "completed": return t.completed;
-    case "subscriptions": return false;
+    case "subscriptions":
+    case "ledger": return false;
     case "all": return true;
   }
 }

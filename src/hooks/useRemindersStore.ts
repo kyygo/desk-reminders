@@ -16,10 +16,13 @@ import {
   subscriptionTaskSourceKey,
 } from "../lib/subscriptions";
 import * as api from "../lib/tauriApi";
+import { entryCNY } from "../lib/ledger";
+import type { LedgerDraft } from "../components/LedgerModal";
 import type { SubscriptionDraft } from "../components/SubscriptionModal";
 import type {
   ActiveSelection,
   AppSettings,
+  LedgerEntry,
   PinMode,
   ReminderList,
   ReminderTask,
@@ -58,6 +61,7 @@ function createFallbackStore(): StoreData {
       },
     ],
     subscriptions: [],
+    ledger: [],
     settings: {
       viewMode: "widget",
       pinMode: "normal",
@@ -258,6 +262,8 @@ export function useRemindersStore() {
         completed: 0,
         subscriptions: 0,
         subscriptionsDueSoon: 0,
+        ledgerMonthCount: 0,
+        ledgerMonthExpenseCNY: 0,
         byList: {} as Record<string, number>,
         byDate: {} as Record<string, number>,
       };
@@ -269,6 +275,8 @@ export function useRemindersStore() {
     let completed = 0;
     let subscriptions = 0;
     let subscriptionsDueSoon = 0;
+    let ledgerMonthCount = 0;
+    let ledgerMonthExpenseCNY = 0;
     const byList: Record<string, number> = {};
     const byDate: Record<string, number> = {};
 
@@ -296,6 +304,16 @@ export function useRemindersStore() {
       }
     }
 
+    const monthPrefix = clock.slice(0, 7) + "-";
+    const rates = resolveExchangeRates(store.settings.exchangeRates);
+    for (const entry of store.ledger ?? []) {
+      if (!entry.date.startsWith(monthPrefix)) continue;
+      ledgerMonthCount += 1;
+      if (entry.type === "expense") {
+        ledgerMonthExpenseCNY += entryCNY(entry, rates);
+      }
+    }
+
     return {
       today,
       scheduled,
@@ -304,6 +322,8 @@ export function useRemindersStore() {
       completed,
       subscriptions,
       subscriptionsDueSoon,
+      ledgerMonthCount,
+      ledgerMonthExpenseCNY,
       byList,
       byDate,
     };
@@ -705,7 +725,25 @@ export function useRemindersStore() {
           draft.syncToTask && newSub.status === "active"
             ? upsertSubscriptionTask(prev, newSub)
             : prev.tasks;
-        return { ...prev, subscriptions: nextSubs, tasks: nextTasks };
+        const nextLedger =
+          draft.totalSpent > 0
+            ? [
+                {
+                  id: crypto.randomUUID(),
+                  type: "expense" as const,
+                  amount: draft.totalSpent,
+                  currency: draft.currency,
+                  category: "subscription" as const,
+                  title: `${draft.name}（订阅支出）`,
+                  date: getTodayISO(),
+                  notes: draft.notes,
+                  subscriptionId: id,
+                  createdAt: Date.now(),
+                },
+                ...(prev.ledger ?? []),
+              ]
+            : prev.ledger ?? [];
+        return { ...prev, subscriptions: nextSubs, tasks: nextTasks, ledger: nextLedger };
       });
       showBanner(
         draft.syncToTask && newSub.status === "active"
@@ -803,7 +841,25 @@ export function useRemindersStore() {
         const key = subscriptionTaskSourceKey(id);
         const hasLinked = prev.tasks.some((t) => !t.completed && t.sourceKey === key);
         const nextTasks = hasLinked ? upsertSubscriptionTask(prev, updated) : prev.tasks;
-        return { ...prev, subscriptions: nextSubs, tasks: nextTasks };
+        const nextLedger =
+          target.price > 0
+            ? [
+                {
+                  id: crypto.randomUUID(),
+                  type: "expense" as const,
+                  amount: target.price,
+                  currency: target.currency,
+                  category: "subscription" as const,
+                  title: `${target.name}（续费）`,
+                  date: getTodayISO(),
+                  notes: target.notes,
+                  subscriptionId: target.id,
+                  createdAt: Date.now(),
+                },
+                ...(prev.ledger ?? []),
+              ]
+            : prev.ledger ?? [];
+        return { ...prev, subscriptions: nextSubs, tasks: nextTasks, ledger: nextLedger };
       });
       if (bannerMsg) showBanner(bannerMsg);
     },
@@ -851,6 +907,97 @@ export function useRemindersStore() {
         exchangeRates,
         exchangeRatesUpdatedAt: updatedAt !== undefined ? updatedAt : Date.now(),
       });
+    },
+    [updateSettings]
+  );
+
+  // Ledger CRUD
+  const addLedgerEntry = useCallback(
+    (draft: LedgerDraft) => {
+      const entry: LedgerEntry = {
+        id: crypto.randomUUID(),
+        type: draft.type,
+        amount: draft.amount,
+        currency: draft.currency,
+        category: draft.category,
+        title: draft.title,
+        date: draft.date,
+        notes: draft.notes,
+        subscriptionId: null,
+        createdAt: Date.now(),
+      };
+      persistStore((prev) => ({
+        ...prev,
+        ledger: [entry, ...(prev.ledger ?? [])],
+      }));
+      showBanner(
+        `已记${draft.type === "income" ? "收入" : "支出"}「${draft.title}」${formatMoney(
+          draft.amount,
+          draft.currency
+        )}`
+      );
+    },
+    [persistStore, showBanner]
+  );
+
+  const updateLedgerEntry = useCallback(
+    (id: string, draft: LedgerDraft) => {
+      persistStore((prev) => ({
+        ...prev,
+        ledger: (prev.ledger ?? []).map((e) =>
+          e.id === id
+            ? {
+                ...e,
+                type: draft.type,
+                amount: draft.amount,
+                currency: draft.currency,
+                category: draft.category,
+                title: draft.title,
+                date: draft.date,
+                notes: draft.notes,
+              }
+            : e
+        ),
+      }));
+      showBanner(`已更新账单「${draft.title}」`);
+    },
+    [persistStore, showBanner]
+  );
+
+  const deleteLedgerEntry = useCallback(
+    (id: string) => {
+      persistStore((prev) => ({
+        ...prev,
+        ledger: (prev.ledger ?? []).filter((e) => e.id !== id),
+      }));
+      showBanner("已删除账单记录");
+    },
+    [persistStore, showBanner]
+  );
+
+  const importLedgerEntries = useCallback(
+    (incoming: LedgerEntry[], incomingBudget?: number | null) => {
+      persistStore((prev) => {
+        const existing = prev.ledger ?? [];
+        const map = new Map(existing.map((e) => [e.id, e]));
+        for (const item of incoming) map.set(item.id, item);
+        const nextSettings =
+          incomingBudget !== undefined
+            ? { ...prev.settings, monthlyBudget: incomingBudget }
+            : prev.settings;
+        return {
+          ...prev,
+          ledger: [...map.values()],
+          settings: nextSettings,
+        };
+      });
+    },
+    [persistStore]
+  );
+
+  const updateMonthlyBudget = useCallback(
+    (monthlyBudget: number | null) => {
+      updateSettings({ monthlyBudget });
     },
     [updateSettings]
   );
@@ -907,5 +1054,10 @@ export function useRemindersStore() {
     syncSubscriptionToTask,
     importSubscriptions,
     updateExchangeRates,
+    addLedgerEntry,
+    updateLedgerEntry,
+    deleteLedgerEntry,
+    importLedgerEntries,
+    updateMonthlyBudget,
   };
 }

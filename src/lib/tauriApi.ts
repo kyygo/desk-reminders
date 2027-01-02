@@ -2,7 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { changesBetween } from "./storeSync";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PinMode, ReminderTask, RepeatRule, StoreData, ViewMode } from "../types/todo";
+import type {
+  BillingCycle,
+  CurrencyCode,
+  LedgerCategory,
+  LedgerEntry,
+  LedgerType,
+  PinMode,
+  ReminderTask,
+  RepeatRule,
+  StoreData,
+  Subscription,
+  SubscriptionCategory,
+  ViewMode,
+} from "../types/todo";
 
 export const isTauriEnv = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -30,7 +43,7 @@ export const isMainWindow = () => !isTauriEnv() || getCurrentWindow().label === 
 export const onStoreError = (cb: (message: string) => void) =>
   listen<string>("store-error", event => cb(event.payload));
 
-export async function addQuickTask(params: {
+export interface QuickTaskParams {
   title: string;
   notes: string;
   listId: string;
@@ -39,7 +52,10 @@ export async function addQuickTask(params: {
   flagged: boolean;
   priority: number;
   repeat?: RepeatRule;
-}): Promise<ReminderTask> {
+  advanceMinutes?: number[];
+}
+
+export async function addQuickTask(params: QuickTaskParams): Promise<ReminderTask> {
   return invoke<ReminderTask>("add_quick_task", {
     title: params.title,
     notes: params.notes,
@@ -49,6 +65,87 @@ export async function addQuickTask(params: {
     flagged: params.flagged,
     priority: params.priority,
     repeat: params.repeat ?? "none",
+    advanceMinutes: params.advanceMinutes ?? [],
+  });
+}
+
+export async function addQuickTasksBatch(items: QuickTaskParams[]): Promise<number> {
+  return invoke<number>("add_quick_tasks_batch", {
+    items: items.map((item) => ({
+      title: item.title,
+      notes: item.notes,
+      listId: item.listId,
+      dueDate: item.dueDate,
+      dueTime: item.dueTime,
+      flagged: item.flagged,
+      priority: item.priority,
+      repeat: item.repeat ?? "none",
+      advanceMinutes: item.advanceMinutes ?? [],
+    })),
+  });
+}
+
+export async function addQuickLedger(params: {
+  entryType: LedgerType;
+  amount: number;
+  currency: CurrencyCode;
+  category: LedgerCategory;
+  title: string;
+  date: string;
+  notes: string;
+}): Promise<LedgerEntry> {
+  return invoke<LedgerEntry>("add_quick_ledger", {
+    entryType: params.entryType,
+    amount: params.amount,
+    currency: params.currency,
+    category: params.category,
+    title: params.title,
+    date: params.date,
+    notes: params.notes,
+  });
+}
+
+export async function addQuickSubscription(params: {
+  name: string;
+  price: number;
+  currency: CurrencyCode;
+  cycle: BillingCycle;
+  nextBillingDate: string;
+  billingAnchorDay?: number | null;
+  category: SubscriptionCategory;
+  color: string;
+  autoRenew: boolean;
+  remindDaysBefore: number;
+  includeFirstPayment: boolean;
+  notes: string;
+  syncTask?: QuickTaskParams | null;
+}): Promise<Subscription> {
+  return invoke<Subscription>("add_quick_subscription", {
+    name: params.name,
+    price: params.price,
+    currency: params.currency,
+    cycle: params.cycle,
+    nextBillingDate: params.nextBillingDate,
+    billingAnchorDay: params.billingAnchorDay ?? null,
+    category: params.category,
+    color: params.color,
+    autoRenew: params.autoRenew,
+    remindDaysBefore: params.remindDaysBefore,
+    includeFirstPayment: params.includeFirstPayment,
+    notes: params.notes,
+    syncTask: params.syncTask
+      ? {
+          title: params.syncTask.title,
+          notes: params.syncTask.notes,
+          listId: params.syncTask.listId,
+          dueDate: params.syncTask.dueDate,
+          dueTime: params.syncTask.dueTime,
+          flagged: params.syncTask.flagged,
+          priority: params.syncTask.priority,
+          repeat: params.syncTask.repeat ?? "none",
+          advanceMinutes: params.syncTask.advanceMinutes ?? [],
+        }
+      : null,
   });
 }
 

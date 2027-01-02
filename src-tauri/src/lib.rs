@@ -5,7 +5,7 @@ mod storage;
 mod win_desktop;
 
 use chrono::{DateTime, Local};
-use models::{ReminderTask, StoreData};
+use models::{LedgerEntry, ReminderTask, StoreData, Subscription};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
@@ -183,6 +183,7 @@ fn add_quick_task(
     flagged: bool,
     priority: u8,
     repeat: Option<models::RepeatRule>,
+    advance_minutes: Option<Vec<u32>>,
 ) -> Result<ReminderTask, String> {
     let trimmed = title.trim().to_string();
     if trimmed.is_empty() {
@@ -202,7 +203,7 @@ fn add_quick_task(
             .unwrap_or_else(|| "inbox".to_string())
     };
 
-    let task = ReminderTask {
+    let mut task = ReminderTask {
         id: format!("task-{ts}"),
         list_id: resolved_list,
         title: trimmed,
@@ -216,7 +217,7 @@ fn add_quick_task(
         order: min_order - 1,
         created_at: ts,
         notified: false,
-        advance_minutes: vec![],
+        advance_minutes: advance_minutes.unwrap_or_default(),
         advance_sent: vec![],
         repeat: repeat.unwrap_or_default(),
         repeat_day: None,
@@ -225,11 +226,253 @@ fn add_quick_task(
         source_key: None,
         steps: vec![],
     };
+    advance::normalize(&mut task, None);
 
     let mut next = guard.clone();
     next.tasks.insert(0, task.clone());
     commit(&app, &state, &mut guard, next)?;
     Ok(task)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuickTaskItemInput {
+    title: String,
+    notes: String,
+    list_id: String,
+    due_date: Option<String>,
+    due_time: Option<String>,
+    flagged: bool,
+    priority: u8,
+    repeat: Option<models::RepeatRule>,
+    advance_minutes: Option<Vec<u32>>,
+}
+
+#[tauri::command]
+fn add_quick_tasks_batch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<QuickTaskItemInput>,
+) -> Result<usize, String> {
+    if items.is_empty() {
+        return Err("没有可添加的任务".to_string());
+    }
+    let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
+    let base_ts = Local::now().timestamp_millis();
+    let mut min_order = guard.tasks.iter().map(|t| t.order).min().unwrap_or(0);
+    let fallback_list = guard
+        .lists
+        .first()
+        .map(|l| l.id.clone())
+        .unwrap_or_else(|| "inbox".to_string());
+
+    let mut created = Vec::new();
+    for (idx, item) in items.into_iter().enumerate() {
+        let trimmed = item.title.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resolved_list = if guard.lists.iter().any(|l| l.id == item.list_id) {
+            item.list_id
+        } else {
+            fallback_list.clone()
+        };
+        min_order -= 1;
+        let ts = base_ts + idx as i64;
+        let mut task = ReminderTask {
+            id: format!("task-{ts}-{idx}"),
+            list_id: resolved_list,
+            title: trimmed,
+            notes: item.notes.trim().to_string(),
+            completed: false,
+            completed_at: None,
+            due_date: item.due_date,
+            due_time: item.due_time,
+            flagged: item.flagged,
+            priority: item.priority.min(3),
+            order: min_order,
+            created_at: ts,
+            notified: false,
+            advance_minutes: item.advance_minutes.unwrap_or_default(),
+            advance_sent: vec![],
+            repeat: item.repeat.unwrap_or_default(),
+            repeat_day: None,
+            snooze_until: None,
+            focus_date: None,
+            source_key: None,
+            steps: vec![],
+        };
+        advance::normalize(&mut task, None);
+        created.push(task);
+    }
+    if created.is_empty() {
+        return Err("任务标题不能为空".to_string());
+    }
+    let count = created.len();
+    let mut next = guard.clone();
+    for task in created.into_iter().rev() {
+        next.tasks.insert(0, task);
+    }
+    commit(&app, &state, &mut guard, next)?;
+    Ok(count)
+}
+
+#[tauri::command]
+fn add_quick_ledger(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entry_type: String,
+    amount: f64,
+    currency: String,
+    category: String,
+    title: String,
+    date: String,
+    notes: String,
+) -> Result<LedgerEntry, String> {
+    if !amount.is_finite() || amount < 0.0 {
+        return Err("记账金额无效".to_string());
+    }
+    let trimmed = title.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("账单项目名称不能为空".to_string());
+    }
+    let normalized_type = if entry_type == "income" {
+        "income".to_string()
+    } else {
+        "expense".to_string()
+    };
+    let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
+    let ts = Local::now().timestamp_millis();
+    let entry = LedgerEntry {
+        id: format!("ledger-{ts}"),
+        entry_type: normalized_type,
+        amount: (amount * 100.0).round() / 100.0,
+        currency,
+        category,
+        title: trimmed,
+        date,
+        notes: notes.trim().to_string(),
+        subscription_id: None,
+        created_at: ts,
+    };
+    let mut next = guard.clone();
+    next.ledger.insert(0, entry.clone());
+    commit(&app, &state, &mut guard, next)?;
+    Ok(entry)
+}
+
+#[tauri::command]
+fn add_quick_subscription(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    price: f64,
+    currency: String,
+    cycle: String,
+    next_billing_date: String,
+    billing_anchor_day: Option<u8>,
+    category: String,
+    color: String,
+    auto_renew: bool,
+    remind_days_before: u32,
+    include_first_payment: bool,
+    notes: String,
+    sync_task: Option<QuickTaskItemInput>,
+) -> Result<Subscription, String> {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("订阅名称不能为空".to_string());
+    }
+    if !price.is_finite() || price < 0.0 {
+        return Err("订阅价格无效".to_string());
+    }
+    let rounded = (price * 100.0).round() / 100.0;
+    let mut guard = state.store.lock().map_err(|_| "状态锁异常".to_string())?;
+    let ts = Local::now().timestamp_millis();
+    let sub_id = format!("sub-{ts}");
+    let sub = Subscription {
+        id: sub_id.clone(),
+        name: trimmed.clone(),
+        price: rounded,
+        currency: currency.clone(),
+        cycle,
+        next_billing_date: next_billing_date.clone(),
+        billing_anchor_day,
+        category,
+        color,
+        auto_renew,
+        remind_days_before,
+        status: "active".to_string(),
+        total_spent: if include_first_payment { rounded } else { 0.0 },
+        billing_count: if include_first_payment { 1 } else { 0 },
+        notes: notes.trim().to_string(),
+        url: None,
+        created_at: ts,
+    };
+
+    let mut next = guard.clone();
+    next.subscriptions.insert(0, sub.clone());
+
+    if include_first_payment && rounded > 0.0 {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        next.ledger.insert(
+            0,
+            LedgerEntry {
+                id: format!("ledger-{ts}-sub"),
+                entry_type: "expense".to_string(),
+                amount: rounded,
+                currency,
+                category: "subscription".to_string(),
+                title: format!("{trimmed}（订阅首期）"),
+                date: today,
+                notes: notes.trim().to_string(),
+                subscription_id: Some(sub_id.clone()),
+                created_at: ts,
+            },
+        );
+    }
+
+    if let Some(task_input) = sync_task {
+        let min_order = next.tasks.iter().map(|t| t.order).min().unwrap_or(0);
+        let fallback_list = next
+            .lists
+            .first()
+            .map(|l| l.id.clone())
+            .unwrap_or_else(|| "inbox".to_string());
+        let resolved_list = if next.lists.iter().any(|l| l.id == task_input.list_id) {
+            task_input.list_id
+        } else {
+            fallback_list
+        };
+        let mut task = ReminderTask {
+            id: format!("task-{ts}-sub"),
+            list_id: resolved_list,
+            title: task_input.title.trim().to_string(),
+            notes: task_input.notes.trim().to_string(),
+            completed: false,
+            completed_at: None,
+            due_date: task_input.due_date,
+            due_time: task_input.due_time,
+            flagged: task_input.flagged,
+            priority: task_input.priority.min(3),
+            order: min_order - 1,
+            created_at: ts,
+            notified: false,
+            advance_minutes: task_input.advance_minutes.unwrap_or_default(),
+            advance_sent: vec![],
+            repeat: task_input.repeat.unwrap_or_default(),
+            repeat_day: None,
+            snooze_until: None,
+            focus_date: None,
+            source_key: Some(format!("sub:{sub_id}")),
+            steps: vec![],
+        };
+        advance::normalize(&mut task, None);
+        next.tasks.insert(0, task);
+    }
+
+    commit(&app, &state, &mut guard, next)?;
+    Ok(sub)
 }
 
 #[tauri::command]
@@ -757,6 +1000,9 @@ pub fn run() {
             win_desktop::set_widget_pin,
             win_desktop::set_glass_radius,
             add_quick_task,
+            add_quick_tasks_batch,
+            add_quick_ledger,
+            add_quick_subscription,
             set_view_mode,
             set_pin_mode,
             update_global_shortcut,

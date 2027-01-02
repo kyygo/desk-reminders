@@ -9,6 +9,7 @@ import {
   Pin,
   Plus,
   Settings,
+  Wallet,
 } from "lucide-react";
 import * as api from "../lib/tauriApi";
 import type { PinMode, ViewMode } from "../types/todo";
@@ -29,6 +30,8 @@ interface TitleBarControlsProps {
   subscriptionsActive: boolean;
   subscriptionsDueSoon: number;
   onToggleSubscriptions: () => void;
+  ledgerActive: boolean;
+  onToggleLedger: () => void;
   onCloseWidget?: () => void;
   title?: string;
 }
@@ -65,6 +68,7 @@ export function TitleBarControls({
   settingsOpen,
   title, onCloseWidget, locked, onUnlock, countdown, onCountdown,
   subscriptionsActive, subscriptionsDueSoon, onToggleSubscriptions,
+  ledgerActive, onToggleLedger,
 }: TitleBarControlsProps) {
   const pinMeta = PIN_META[pinMode];
 
@@ -128,6 +132,20 @@ export function TitleBarControls({
 
       {/* Right: Compact Action Controls */}
       <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onToggleLedger}
+          title={ledgerActive ? "返回待办列表" : "打开收支记账"}
+          aria-pressed={ledgerActive}
+          className="size-6 rounded-lg grid place-items-center cursor-pointer hover:bg-zinc-500/15"
+          style={
+            ledgerActive
+              ? { color: "#34C759", background: "rgba(52, 199, 89, 0.14)" }
+              : undefined
+          }
+        >
+          <Wallet size={14} strokeWidth={2} />
+        </button>
         <button
           type="button"
           onClick={onToggleSubscriptions}

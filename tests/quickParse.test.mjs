@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseQuickTask } from "../src/lib/quickParse.ts";
+import {
+  detectQuickCommand,
+  parseBatchQuickTasks,
+  parseQuickLedger,
+  parseQuickSubscription,
+  parseQuickTask,
+} from "../src/lib/quickParse.ts";
 
 const friday = new Date(2027, 0, 1, 17, 45);
 const lists = [{ id: "work", name: "工作任务" }, { id: "lab", name: "科研" }];
@@ -128,4 +134,74 @@ test("无效的中文日期和编号、时长不应被从标题中移除", () =>
     "五号线换乘", "二号楼取件", "五号车厢集合", "一日游", "一日三餐", "七日内提交",
     "五号", "一月五号", "每月三十二号开会", "下个月三十一号对账",
   ]) assert.deepEqual(parse(input), { title: input }, input);
+});
+
+test("待办速记支持提前提醒短语与多行批量解析", () => {
+  const task = parse("明天下午3点开组会 提前1小时 提前30分钟 #工作任务 !!");
+  assert.equal(task.title, "开组会");
+  assert.equal(task.dueDate, "2027-01-02");
+  assert.equal(task.dueTime, "15:00");
+  assert.equal(task.listId, "work");
+  assert.equal(task.priority, 2);
+  assert.deepEqual(task.advanceMinutes, [60, 30]);
+
+  const batch = parseBatchQuickTasks(
+    "- [ ] 明天9点开会 #工作任务\n2. 五号聚餐 !!\n整理周报",
+    lists,
+    friday
+  );
+  assert.equal(batch.length, 3);
+  assert.equal(batch[0].title, "开会");
+  assert.equal(batch[0].dueTime, "09:00");
+  assert.equal(batch[1].title, "聚餐");
+  assert.equal(batch[1].dueDate, "2027-01-05");
+  assert.equal(batch[2].title, "整理周报");
+});
+
+test("斜杠指令与自然语言记账、订阅速记解析准确", () => {
+  assert.equal(detectQuickCommand("/pay 午饭 35").mode, "ledger");
+  assert.equal(detectQuickCommand("/in 工资 12000").defaultLedgerType, "income");
+  assert.equal(detectQuickCommand("/sub ChatGPT 20美元 每月5号").mode, "subscription");
+
+  const lunch = parseQuickLedger("午饭 35.5", friday);
+  assert.equal(lunch.type, "expense");
+  assert.equal(lunch.amount, 35.5);
+  assert.equal(lunch.currency, "CNY");
+  assert.equal(lunch.category, "food");
+  assert.equal(lunch.title, "午饭");
+  assert.equal(lunch.date, "2027-01-01");
+
+  const taxi = parseQuickLedger("昨天 打车 42", friday);
+  assert.equal(taxi.date, "2026-12-31");
+  assert.equal(taxi.category, "transport");
+  assert.equal(taxi.amount, 42);
+
+  const coffee = parseQuickLedger("咖啡 $5.5", friday);
+  assert.equal(coffee.currency, "USD");
+  assert.equal(coffee.amount, 5.5);
+  assert.equal(coffee.category, "food");
+
+  const salary = parseQuickLedger("工资 +12000", friday);
+  assert.equal(salary.type, "income");
+  assert.equal(salary.category, "salary");
+  assert.equal(salary.amount, 12000);
+
+  const tagged = parseQuickLedger("买耳机 299 #购物", friday);
+  assert.equal(tagged.category, "shopping");
+  assert.equal(tagged.title, "买耳机");
+
+  const gpt = parseQuickSubscription("ChatGPT Plus 20美元 每月5号", friday);
+  assert.equal(gpt.recognized, true);
+  assert.equal(gpt.name, "ChatGPT Plus");
+  assert.equal(gpt.price, 20);
+  assert.equal(gpt.currency, "USD");
+  assert.equal(gpt.cycle, "monthly");
+  assert.equal(gpt.nextBillingDate, "2027-01-05");
+  assert.equal(gpt.category, "ai");
+
+  const bili = parseQuickSubscription("B站大会员 148 每年3月15日", friday);
+  assert.equal(bili.cycle, "yearly");
+  assert.equal(bili.price, 148);
+  assert.equal(bili.nextBillingDate, "2027-03-15");
+  assert.equal(bili.category, "media");
 });

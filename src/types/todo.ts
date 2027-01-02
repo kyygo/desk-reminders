@@ -8,6 +8,7 @@ export type SmartFilter =
   | "scheduled"
   | "calendar"
   | "subscriptions"
+  | "ledger"
   | "all"
   | "flagged"
   | "completed";
@@ -57,6 +58,39 @@ export interface Subscription {
   billingCount?: number;
   notes: string;
   url?: string;
+  createdAt: number;
+}
+
+export type LedgerType = "expense" | "income";
+
+export type LedgerCategory =
+  | "food"
+  | "transport"
+  | "shopping"
+  | "daily"
+  | "entertainment"
+  | "study"
+  | "medical"
+  | "housing"
+  | "subscription"
+  | "other"
+  | "salary"
+  | "side"
+  | "reimburse"
+  | "invest"
+  | "gift"
+  | "other_income";
+
+export interface LedgerEntry {
+  id: string;
+  type: LedgerType;
+  amount: number;
+  currency: CurrencyCode;
+  category: LedgerCategory;
+  title: string;
+  date: string; // YYYY-MM-DD
+  notes: string;
+  subscriptionId?: string | null;
   createdAt: number;
 }
 
@@ -114,6 +148,7 @@ export interface AppSettings {
   pillOrder?: string[];
   exchangeRates?: Record<string, number>;
   exchangeRatesUpdatedAt?: number | null;
+  monthlyBudget?: number | null;
 }
 
 export interface StoreData {
@@ -121,6 +156,7 @@ export interface StoreData {
   lists: ReminderList[];
   tasks: ReminderTask[];
   subscriptions?: Subscription[];
+  ledger?: LedgerEntry[];
   settings: AppSettings;
 }
 

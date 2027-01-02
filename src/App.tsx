@@ -7,6 +7,7 @@ import { MarkdownSync } from "./components/MarkdownSync";
 import { WeeklyReview } from "./components/WeeklyReview";
 import { BackupHistory } from "./components/BackupHistory";
 import { BellRing, RotateCcw, X } from "lucide-react";
+import { LedgerView } from "./components/LedgerView";
 import { ListModal } from "./components/ListModal";
 import { SettingsPopover } from "./components/SettingsPopover";
 import { Sidebar } from "./components/Sidebar";
@@ -56,6 +57,11 @@ export function App() {
     syncSubscriptionToTask,
     importSubscriptions,
     updateExchangeRates,
+    addLedgerEntry,
+    updateLedgerEntry,
+    deleteLedgerEntry,
+    importLedgerEntries,
+    updateMonthlyBudget,
   } = useRemindersStore();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -80,10 +86,15 @@ export function App() {
 
   const { lists, tasks } = store;
   const subscriptions = store.subscriptions ?? [];
+  const ledgerEntries = store.ledger ?? [];
   const isSubscriptionsView =
     !searchQuery.trim() &&
     selection.type === "smart" &&
     selection.id === "subscriptions";
+  const isLedgerView =
+    !searchQuery.trim() &&
+    selection.type === "smart" &&
+    selection.id === "ledger";
   const settings = extra ? { ...store.settings, viewMode: "widget" as const,
     pinMode: desktop.widgetPin, opacity: desktop.widgetOpacity } : store.settings;
   const applyPin = extra ? desktop.setWidgetPin : switchPinMode;
@@ -176,6 +187,18 @@ export function App() {
               setSelection({ type: "smart", id: "subscriptions" });
             }
           }}
+          ledgerActive={isLedgerView && !(widget && layout === "countdown")}
+          onToggleLedger={() => {
+            setSearchQuery("");
+            if (widget && layout === "countdown") {
+              look.toggleCountdown();
+              setSelection({ type: "smart", id: "ledger" });
+            } else if (selection.type === "smart" && selection.id === "ledger") {
+              setSelection({ type: "smart", id: "today" });
+            } else {
+              setSelection({ type: "smart", id: "ledger" });
+            }
+          }}
           title={settings.viewMode === "full" ? "DeskReminders" : undefined}
         />
 
@@ -187,6 +210,21 @@ export function App() {
             onAddTask={addTask} onToggleComplete={toggleTaskComplete}
             onUpdateTask={updateTask} onDeleteTask={deleteTask}
             onSkipTask={skipTask} onSnooze={snooze}
+          />
+        ) : widget && isLedgerView ? (
+          <LedgerView
+            entries={ledgerEntries}
+            exchangeRates={settings.exchangeRates}
+            monthlyBudget={settings.monthlyBudget}
+            clock={clock}
+            isDark={isDark}
+            compact
+            onAddEntry={addLedgerEntry}
+            onUpdateEntry={updateLedgerEntry}
+            onDeleteEntry={deleteLedgerEntry}
+            onImportEntries={importLedgerEntries}
+            onUpdateBudget={updateMonthlyBudget}
+            onShowBanner={showBanner}
           />
         ) : widget && isSubscriptionsView ? (
           <SubscriptionView
@@ -253,7 +291,21 @@ export function App() {
               onDropTaskToList={moveTaskToList}
             />
 
-            {isSubscriptionsView ? (
+            {isLedgerView ? (
+              <LedgerView
+                entries={ledgerEntries}
+                exchangeRates={settings.exchangeRates}
+                monthlyBudget={settings.monthlyBudget}
+                clock={clock}
+                isDark={isDark}
+                onAddEntry={addLedgerEntry}
+                onUpdateEntry={updateLedgerEntry}
+                onDeleteEntry={deleteLedgerEntry}
+                onImportEntries={importLedgerEntries}
+                onUpdateBudget={updateMonthlyBudget}
+                onShowBanner={showBanner}
+              />
+            ) : isSubscriptionsView ? (
               <SubscriptionView
                 subscriptions={subscriptions}
                 tasks={tasks}

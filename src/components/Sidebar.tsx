@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Wallet,
   X,
 } from "lucide-react";
 import { formatShortDateLabel } from "../lib/dateUtils";
@@ -29,6 +30,8 @@ interface SidebarProps {
     completed: number;
     subscriptions: number;
     subscriptionsDueSoon: number;
+    ledgerMonthCount: number;
+    ledgerMonthExpenseCNY: number;
     byList: Record<string, number>;
     byDate: Record<string, number>;
   };
@@ -355,6 +358,64 @@ export function Sidebar({
             </span>
             <span className="text-[12px] opacity-75 tabular-nums">
               {counts.subscriptions}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSearchChange("");
+              onSelect({ type: "smart", id: "ledger" });
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors cursor-pointer ${
+              !searchQuery &&
+              selection.type === "smart" &&
+              selection.id === "ledger"
+                ? "bg-[#34C759] text-white shadow-sm"
+                : isDark
+                ? "text-zinc-300 hover:bg-white/8"
+                : "text-zinc-700 hover:bg-black/[0.05]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "ledger"
+                      ? "#FFFFFF"
+                      : "#34C759",
+                  color:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "ledger"
+                      ? "#34C759"
+                      : "#FFFFFF",
+                }}
+              >
+                <Wallet size={13} strokeWidth={2.3} />
+              </span>
+              <span className="truncate">收支记账</span>
+              {counts.ledgerMonthExpenseCNY > 0 && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-md tabular-nums shrink-0 font-semibold ${
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "ledger"
+                      ? "bg-white/22 text-white"
+                      : isDark
+                      ? "bg-white/8 text-zinc-400"
+                      : "bg-black/[0.05] text-zinc-500"
+                  }`}
+                >
+                  ¥{Math.round(counts.ledgerMonthExpenseCNY)}
+                </span>
+              )}
+            </span>
+            <span className="text-[12px] opacity-75 tabular-nums">
+              {counts.ledgerMonthCount}
             </span>
           </button>
         </div>

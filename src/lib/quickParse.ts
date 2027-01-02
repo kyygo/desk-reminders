@@ -1,5 +1,16 @@
 import { formatDateISO } from "./dateUtils.ts";
-import type { ReminderList, ReminderTask, RepeatRule } from "../types/todo.ts";
+import { guessLedgerCategory, matchLedgerCategoryByTag } from "./ledger.ts";
+import { SUBSCRIPTION_CATEGORIES, SUBSCRIPTION_PRESETS } from "./subscriptions.ts";
+import type {
+  BillingCycle,
+  CurrencyCode,
+  LedgerCategory,
+  LedgerType,
+  ReminderList,
+  ReminderTask,
+  RepeatRule,
+  SubscriptionCategory,
+} from "../types/todo.ts";
 
 export interface QuickDraft {
   title: string;
@@ -8,6 +19,31 @@ export interface QuickDraft {
   priority?: ReminderTask["priority"];
   listId?: string;
   repeat?: RepeatRule;
+  advanceMinutes?: number[];
+}
+
+export type QuickCaptureMode = "task" | "ledger" | "subscription";
+
+export interface QuickLedgerDraft {
+  type: LedgerType;
+  amount: number | null;
+  currency: CurrencyCode;
+  category: LedgerCategory;
+  title: string;
+  date: string;
+  recognized: boolean;
+}
+
+export interface QuickSubscriptionDraft {
+  name: string;
+  price: number | null;
+  currency: CurrencyCode;
+  cycle: BillingCycle;
+  nextBillingDate: string;
+  category: SubscriptionCategory;
+  color: string;
+  remindDaysBefore: number;
+  recognized: boolean;
 }
 
 function offsetDay(from: Date, days: number) {
@@ -204,7 +240,27 @@ export function parseQuickTask(
 ): QuickDraft {
   const original = input.trim();
   const draft: QuickDraft = { title: original };
-  draft.title = original.replace(/(?:^|\s)[!！]{1,3}(?=\s|$)/, (mark) => {
+
+  // Extract optional advance reminder phrases like "提前1小时", "提前30分钟", "提前1天", "提前1周"
+  const advanceMatches: number[] = [];
+  const advanceRe = /(?:^|\s)提前\s*(\d{1,2}|[一二两三四五六七八九十]{1,2})\s*(分钟|小时|天|周|星期)(?=\s|$)/g;
+  const standardAdvances = [10, 30, 60, 180, 1440, 4320, 10080];
+  draft.title = original
+    .replace(advanceRe, (full, rawNum: string, unit: string) => {
+      const n = numberValue(rawNum);
+      if (!Number.isFinite(n) || n <= 0) return full;
+      const mins =
+        unit === "分钟" ? n : unit === "小时" ? n * 60 : unit === "天" ? n * 1440 : n * 10080;
+      if (!standardAdvances.includes(mins)) return full;
+      if (!advanceMatches.includes(mins)) advanceMatches.push(mins);
+      return "";
+    })
+    .trim();
+  if (advanceMatches.length > 0) {
+    draft.advanceMinutes = [...advanceMatches].sort((a, b) => b - a);
+  }
+
+  draft.title = draft.title.replace(/(?:^|\s)[!！]{1,3}(?=\s|$)/, (mark) => {
     draft.priority = mark.trim().length as ReminderTask["priority"];
     return "";
   }).trim();
@@ -238,4 +294,360 @@ export function parseQuickTask(
     }
   }
   return draft.title ? draft : { title: original };
+}
+
+export function detectQuickCommand(input: string): {
+  mode: QuickCaptureMode;
+  defaultLedgerType?: LedgerType;
+  body: string;
+  explicit: boolean;
+} {
+  const trimmed = input.trimStart();
+  const payMatch = /^\/(pay|expense|spend|记账|支出|花|账)(?:\s+|$)/i.exec(trimmed);
+  if (payMatch) {
+    return {
+      mode: "ledger",
+      defaultLedgerType: "expense",
+      body: trimmed.slice(payMatch[0].length),
+      explicit: true,
+    };
+  }
+  const incMatch = /^\/(in|inc|income|收入|收|赚)(?:\s+|$)/i.exec(trimmed);
+  if (incMatch) {
+    return {
+      mode: "ledger",
+      defaultLedgerType: "income",
+      body: trimmed.slice(incMatch[0].length),
+      explicit: true,
+    };
+  }
+  const subMatch = /^\/(sub|subscription|订阅|续费)(?:\s+|$)/i.exec(trimmed);
+  if (subMatch) {
+    return {
+      mode: "subscription",
+      body: trimmed.slice(subMatch[0].length),
+      explicit: true,
+    };
+  }
+  return { mode: "task", body: input, explicit: false };
+}
+
+function parseCurrencyToken(
+  prefix?: string,
+  suffix?: string
+): CurrencyCode {
+  const p = (prefix ?? "").toUpperCase();
+  const s = (suffix ?? "").toUpperCase();
+  if (p === "HK$" || s === "HKD" || s === "港币" || s === "港元") return "HKD";
+  if (p === "NT$" || s === "TWD" || s === "新台币" || s === "台币") return "TWD";
+  if (p === "$" || p === "US$" || s === "USD" || s === "美元" || s === "美金" || s === "刀") return "USD";
+  if (p === "€" || s === "EUR" || s === "欧元") return "EUR";
+  if (p === "£" || s === "GBP" || s === "英镑") return "GBP";
+  if (s === "JPY" || s === "日元") return "JPY";
+  return "CNY";
+}
+
+function extractMoneyAmount(text: string): {
+  amount: number;
+  currency: CurrencyCode;
+  sign: "+" | "-" | "";
+  rest: string;
+} | null {
+  // Match amounts with currency prefix/suffix or standalone numbers like "35", "28.5元", "$20", "+12000", "20美元"
+  const re =
+    /(?:^|\s)([+-])?(HK\$|NT\$|US\$|¥|￥|\$|€|£)?\s*(\d+(?:\.\d{1,2})?)\s*(CNY|USD|HKD|EUR|JPY|GBP|TWD|人民币|美元|美金|刀|港币|港元|欧元|日元|英镑|新台币|台币|元|块)?(?=\s|$)/gi;
+  let match: RegExpExecArray | null;
+  let best: {
+    index: number;
+    length: number;
+    amount: number;
+    currency: CurrencyCode;
+    sign: "+" | "-" | "";
+    scored: number;
+  } | null = null;
+
+  while ((match = re.exec(text)) !== null) {
+    const num = Number(match[3]);
+    if (!Number.isFinite(num) || num < 0) continue;
+    const hasCurrency = Boolean(match[2] || match[4]);
+    const hasSign = Boolean(match[1]);
+    // Skip bare numbers that look like years (2020..2099) when no currency/sign attached
+    if (!hasCurrency && !hasSign && num >= 2000 && num <= 2099 && Number.isInteger(num)) {
+      continue;
+    }
+    const score = (hasCurrency ? 3 : 0) + (hasSign ? 2 : 0) + 1;
+    if (!best || score >= best.scored) {
+      best = {
+        index: match.index,
+        length: match[0].length,
+        amount: Math.round(num * 100) / 100,
+        currency: parseCurrencyToken(match[2], match[4]),
+        sign: (match[1] as "+" | "-" | undefined) ?? "",
+        scored: score,
+      };
+    }
+  }
+
+  if (!best) return null;
+  const before = text.slice(0, best.index).trimEnd();
+  const after = text.slice(best.index + best.length).trimStart();
+  const rest = [before, after].filter(Boolean).join(" ").trim();
+  return {
+    amount: best.amount,
+    currency: best.currency,
+    sign: best.sign,
+    rest,
+  };
+}
+
+function extractRelativeDateForLedger(text: string, now: Date): {
+  date: string;
+  rest: string;
+  matched: boolean;
+} {
+  const today = formatDateISO(now);
+  // Check ISO date YYYY-MM-DD
+  const iso = /(?:^|\s)(\d{4}-\d{1,2}-\d{1,2})(?=\s|$)/.exec(text);
+  if (iso) {
+    const [y, m, d] = iso[1].split("-").map(Number);
+    const dt = calendarDate(now, y, m, d);
+    if (dt) {
+      const rest = (text.slice(0, iso.index).trimEnd() + " " + text.slice(iso.index + iso[0].length).trimStart()).trim();
+      return { date: formatDateISO(dt), rest, matched: true };
+    }
+  }
+  // Check 昨天 / 前天 / 今天 / 明天
+  const rel = /(?:^|\s)(前天|昨天|今天|明天)(?=\s|$)/.exec(text);
+  if (rel) {
+    const delta = rel[1] === "前天" ? -2 : rel[1] === "昨天" ? -1 : rel[1] === "明天" ? 1 : 0;
+    const rest = (text.slice(0, rel.index).trimEnd() + " " + text.slice(rel.index + rel[0].length).trimStart()).trim();
+    return { date: formatDateISO(offsetDay(now, delta)), rest, matched: true };
+  }
+  // Check M月D日 / M月D号 (prefer past or today in current year for ledger)
+  const md = /(?:^|\s)(\d{1,2})月(\d{1,2})[日号](?=\s|$)/.exec(text);
+  if (md) {
+    const m = Number(md[1]);
+    const d = Number(md[2]);
+    const candidate = new Date(now.getFullYear(), m - 1, d);
+    if (candidate.getMonth() === m - 1 && candidate.getDate() === d) {
+      const rest = (text.slice(0, md.index).trimEnd() + " " + text.slice(md.index + md[0].length).trimStart()).trim();
+      return { date: formatDateISO(candidate), rest, matched: true };
+    }
+  }
+  return { date: today, rest: text, matched: false };
+}
+
+export function parseQuickLedger(
+  input: string,
+  now = new Date(),
+  defaultType: LedgerType = "expense"
+): QuickLedgerDraft {
+  const today = formatDateISO(now);
+  let text = input.trim();
+  let type: LedgerType = defaultType;
+  let explicitCategory: LedgerCategory | null = null;
+
+  // Check explicit #category tag
+  text = text
+    .replace(/(?:^|\s)#([^\s#]+)(?=\s|$)/, (full, tag: string) => {
+      const matched = matchLedgerCategoryByTag(tag);
+      if (!matched) return full;
+      explicitCategory = matched.category;
+      type = matched.type;
+      return "";
+    })
+    .trim();
+
+  // Extract date first so "1月2号" doesn't collide with amounts
+  const dateRes = extractRelativeDateForLedger(text, now);
+  text = dateRes.rest;
+
+  // Extract amount & currency (also handle attached suffix like "午饭35" or "午饭35.5元")
+  let money = extractMoneyAmount(text);
+  if (!money) {
+    const attached = /^(.+?)(HK\$|NT\$|US\$|¥|￥|\$|€|£)?(\d+(?:\.\d{1,2})?)\s*(CNY|USD|HKD|EUR|JPY|GBP|TWD|人民币|美元|美金|刀|港币|港元|欧元|日元|英镑|新台币|台币|元|块)?$/i.exec(
+      text
+    );
+    if (attached && attached[1].trim()) {
+      const num = Number(attached[3]);
+      if (Number.isFinite(num) && num >= 0) {
+        money = {
+          amount: Math.round(num * 100) / 100,
+          currency: parseCurrencyToken(attached[2], attached[4]),
+          sign: "",
+          rest: attached[1].trim(),
+        };
+      }
+    }
+  }
+
+  let amount: number | null = null;
+  let currency: CurrencyCode = "CNY";
+  if (money) {
+    amount = money.amount;
+    currency = money.currency;
+    text = money.rest;
+    if (money.sign === "+") type = "income";
+    else if (money.sign === "-") type = "expense";
+  }
+
+  // Infer income from obvious keywords when user didn't force "-"
+  if (!explicitCategory && money?.sign !== "-" && defaultType === "expense") {
+    if (/(?:工资|发薪|奖金|报销|兼职收入|分红|红包收入)/.test(text)) {
+      type = "income";
+    }
+  }
+
+  const category = explicitCategory ?? guessLedgerCategory(text, type);
+  const title = text.trim() || (amount !== null ? (type === "income" ? "收入" : "日常支出") : "");
+
+  return {
+    type,
+    amount,
+    currency,
+    category,
+    title,
+    date: dateRes.date || today,
+    recognized: amount !== null && title.length > 0,
+  };
+}
+
+export function parseQuickSubscription(
+  input: string,
+  now = new Date()
+): QuickSubscriptionDraft {
+  const today = formatDateISO(now);
+  let text = input.trim();
+  let cycle: BillingCycle = "monthly";
+  let nextBillingDate = today;
+  let dateFound = false;
+
+  // Detect cycle + optional anchor day (e.g. "每月5号", "每年3月15日", "每季", "每半年", "每周")
+  const yearlyDate = /(?:^|\s)(?:每年|年付)\s*(?:(\d{1,2})月\s*(\d{1,2})[日号]?)?(?=\s|$)/.exec(text);
+  const semiMatch = /(?:^|\s)(?:每半年|半年付)(?:\s*(\d{1,2})[日号])?(?=\s|$)/.exec(text);
+  const quarterMatch = /(?:^|\s)(?:每季度?|季付)(?:\s*(\d{1,2})[日号])?(?=\s|$)/.exec(text);
+  const monthlyMatch = /(?:^|\s)(?:每个?月|月付)\s*(?:(\d{1,2}|[一二三四五六七八九十]{1,3})[日号])?(?=\s|$)/.exec(text);
+  const weeklyMatch = /(?:^|\s)(?:每周|每星期|周付)(?=\s|$)/.exec(text);
+
+  if (yearlyDate) {
+    cycle = "yearly";
+    if (yearlyDate[1] && yearlyDate[2]) {
+      const dt = calendarDate(now, null, Number(yearlyDate[1]), Number(yearlyDate[2]));
+      if (dt) {
+        nextBillingDate = formatDateISO(dt);
+        dateFound = true;
+      }
+    }
+    text = (text.slice(0, yearlyDate.index).trimEnd() + " " + text.slice(yearlyDate.index + yearlyDate[0].length).trimStart()).trim();
+  } else if (semiMatch) {
+    cycle = "semiannual";
+    if (semiMatch[1]) {
+      const dt = calendarDate(now, null, null, Number(semiMatch[1]));
+      if (dt) {
+        nextBillingDate = formatDateISO(dt);
+        dateFound = true;
+      }
+    }
+    text = (text.slice(0, semiMatch.index).trimEnd() + " " + text.slice(semiMatch.index + semiMatch[0].length).trimStart()).trim();
+  } else if (quarterMatch) {
+    cycle = "quarterly";
+    if (quarterMatch[1]) {
+      const dt = calendarDate(now, null, null, Number(quarterMatch[1]));
+      if (dt) {
+        nextBillingDate = formatDateISO(dt);
+        dateFound = true;
+      }
+    }
+    text = (text.slice(0, quarterMatch.index).trimEnd() + " " + text.slice(quarterMatch.index + quarterMatch[0].length).trimStart()).trim();
+  } else if (monthlyMatch) {
+    cycle = "monthly";
+    if (monthlyMatch[1]) {
+      const dayNum = numberValue(monthlyMatch[1]);
+      const dt = calendarDate(now, null, null, dayNum);
+      if (dt) {
+        nextBillingDate = formatDateISO(dt);
+        dateFound = true;
+      }
+    }
+    text = (text.slice(0, monthlyMatch.index).trimEnd() + " " + text.slice(monthlyMatch.index + monthlyMatch[0].length).trimStart()).trim();
+  } else if (weeklyMatch) {
+    cycle = "weekly";
+    text = (text.slice(0, weeklyMatch.index).trimEnd() + " " + text.slice(weeklyMatch.index + weeklyMatch[0].length).trimStart()).trim();
+  }
+
+  // If date wasn't paired with cycle, check standalone ISO or M月D日
+  if (!dateFound) {
+    const iso = /(?:^|\s)(\d{4}-\d{1,2}-\d{1,2})(?=\s|$)/.exec(text);
+    if (iso) {
+      const [y, m, d] = iso[1].split("-").map(Number);
+      const dt = calendarDate(now, y, m, d);
+      if (dt) {
+        nextBillingDate = formatDateISO(dt);
+        dateFound = true;
+        text = (text.slice(0, iso.index).trimEnd() + " " + text.slice(iso.index + iso[0].length).trimStart()).trim();
+      }
+    } else {
+      const md = /(?:^|\s)(\d{1,2})月(\d{1,2})[日号](?=\s|$)/.exec(text);
+      if (md) {
+        const dt = calendarDate(now, null, Number(md[1]), Number(md[2]));
+        if (dt) {
+          nextBillingDate = formatDateISO(dt);
+          dateFound = true;
+          text = (text.slice(0, md.index).trimEnd() + " " + text.slice(md.index + md[0].length).trimStart()).trim();
+        }
+      }
+    }
+  }
+
+  // Extract price & currency
+  const money = extractMoneyAmount(text);
+  let price: number | null = null;
+  let currency: CurrencyCode = "CNY";
+  if (money) {
+    price = money.amount;
+    currency = money.currency;
+    text = money.rest;
+  }
+
+  const name = text.trim();
+  const lower = name.toLowerCase();
+  const matchedPreset = SUBSCRIPTION_PRESETS.find(
+    (p) => lower && (p.name.toLowerCase().includes(lower) || lower.includes(p.name.toLowerCase().split(" ")[0]))
+  );
+
+  let category: SubscriptionCategory = matchedPreset?.category ?? "other";
+  if (!matchedPreset) {
+    if (/(chatgpt|claude|copilot|cursor|ai|openai|gemini|midjourney)/.test(lower)) category = "ai";
+    else if (/(netflix|spotify|b站|bilibili|音乐|视频|爱奇艺|腾讯视频|优酷|youtube|disney)/.test(lower)) category = "media";
+    else if (/(icloud|云|vps|服务器|域名|domain|cloudflare|vercel|aws|aliyun|阿里云|腾讯云)/.test(lower)) category = "cloud";
+    else if (/(wps|notion|office|adobe|figma|1password|软件|jetbrain)/.test(lower)) category = "software";
+    else if (/(xbox|ps|switch|steam|游戏|任天堂)/.test(lower)) category = "gaming";
+    else if (/(微信读书|kindle|知乎|得到|阅读|报纸|杂志)/.test(lower)) category = "reading";
+  }
+  const color = matchedPreset?.color ?? SUBSCRIPTION_CATEGORIES[category].color;
+  const remindDaysBefore = matchedPreset?.remindDaysBefore ?? (cycle === "yearly" ? 7 : 3);
+
+  return {
+    name,
+    price,
+    currency,
+    cycle,
+    nextBillingDate,
+    category,
+    color,
+    remindDaysBefore,
+    recognized: name.length > 0 && price !== null,
+  };
+}
+
+export function parseBatchQuickTasks(
+  raw: string,
+  lists: Pick<ReminderList, "id" | "name">[],
+  now = new Date()
+): QuickDraft[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*•]\s*(?:\[[ xX]\]\s*)?|\d+[.)、]\s*)/, "").trim())
+    .filter(Boolean);
+  return lines.map((line) => parseQuickTask(line, lists, now)).filter((d) => d.title.length > 0);
 }

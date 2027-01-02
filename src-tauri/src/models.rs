@@ -106,6 +106,24 @@ fn default_active_status() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LedgerEntry {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub entry_type: String, // "expense" | "income"
+    pub amount: f64,
+    pub currency: String,
+    pub category: String,
+    pub title: String,
+    pub date: String, // YYYY-MM-DD
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowBounds {
     pub width: f64,
     pub height: f64,
@@ -129,6 +147,8 @@ pub struct AppSettings {
     pub exchange_rates: HashMap<String, f64>,
     #[serde(default)]
     pub exchange_rates_updated_at: Option<i64>,
+    #[serde(default)]
+    pub monthly_budget: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +160,8 @@ pub struct StoreData {
     pub tasks: Vec<ReminderTask>,
     #[serde(default)]
     pub subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    pub ledger: Vec<LedgerEntry>,
     pub settings: AppSettings,
 }
 
@@ -164,6 +186,7 @@ impl Default for AppSettings {
             pill_order: Vec::new(),
             exchange_rates: HashMap::new(),
             exchange_rates_updated_at: None,
+            monthly_budget: None,
         }
     }
 }
@@ -297,6 +320,7 @@ impl Default for StoreData {
                 },
             ],
             subscriptions: Vec::new(),
+            ledger: Vec::new(),
             settings: AppSettings::default(),
         }
     }

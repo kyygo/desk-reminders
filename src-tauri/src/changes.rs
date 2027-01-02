@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, ReminderList, ReminderTask, StoreData, Subscription};
+use crate::models::{AppSettings, LedgerEntry, ReminderList, ReminderTask, StoreData, Subscription};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -10,10 +10,14 @@ pub struct StoreChanges {
     lists: Vec<ReminderList>,
     #[serde(default)]
     subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    ledger: Vec<LedgerEntry>,
     delete_tasks: Vec<String>,
     delete_lists: Vec<String>,
     #[serde(default)]
     delete_subscriptions: Vec<String>,
+    #[serde(default)]
+    delete_ledger: Vec<String>,
     settings: Option<AppSettings>,
 }
 
@@ -27,10 +31,13 @@ impl StoreChanges {
         let removed_tasks: HashSet<_> = self.delete_tasks.into_iter().collect();
         let removed_lists: HashSet<_> = self.delete_lists.into_iter().collect();
         let removed_subscriptions: HashSet<_> = self.delete_subscriptions.into_iter().collect();
+        let removed_ledger: HashSet<_> = self.delete_ledger.into_iter().collect();
         next.tasks.retain(|task| !removed_tasks.contains(&task.id));
         next.lists.retain(|list| !removed_lists.contains(&list.id));
         next.subscriptions
             .retain(|sub| !removed_subscriptions.contains(&sub.id));
+        next.ledger
+            .retain(|entry| !removed_ledger.contains(&entry.id));
         for list in self.lists {
             if let Some(old) = next.lists.iter_mut().find(|l| l.id == list.id) {
                 *old = list;
@@ -49,6 +56,16 @@ impl StoreChanges {
                 *old = sub;
             } else {
                 next.subscriptions.push(sub);
+            }
+        }
+        for entry in self.ledger {
+            if !entry.amount.is_finite() || entry.amount < 0.0 {
+                return Err("记账金额无效".into());
+            }
+            if let Some(old) = next.ledger.iter_mut().find(|e| e.id == entry.id) {
+                *old = entry;
+            } else {
+                next.ledger.push(entry);
             }
         }
         let mut indexes: std::collections::HashMap<_, _> = next
@@ -78,6 +95,11 @@ impl StoreChanges {
                 .any(|rate| !rate.is_finite() || *rate <= 0.0)
             {
                 return Err("汇率必须为正数".into());
+            }
+            if let Some(budget) = settings.monthly_budget {
+                if !budget.is_finite() || budget < 0.0 {
+                    return Err("月度预算不能为负数".into());
+                }
             }
             next.settings = settings;
         }
@@ -121,10 +143,15 @@ mod tests {
         let mut old = serde_json::to_value(StoreData::default()).unwrap();
         old.as_object_mut().unwrap().remove("revision");
         old.as_object_mut().unwrap().remove("subscriptions");
+        old.as_object_mut().unwrap().remove("ledger");
         old["settings"]
             .as_object_mut()
             .unwrap()
             .remove("exchangeRates");
+        old["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("monthlyBudget");
         for t in old["tasks"].as_array_mut().unwrap() {
             for key in [
                 "repeat",
@@ -144,8 +171,10 @@ mod tests {
         assert!(parsed.tasks[0].advance_minutes.is_empty());
         assert!(parsed.tasks[0].advance_sent.is_empty());
         assert!(parsed.subscriptions.is_empty());
+        assert!(parsed.ledger.is_empty());
         assert!(parsed.settings.exchange_rates.is_empty());
         assert!(parsed.settings.exchange_rates_updated_at.is_none());
+        assert!(parsed.settings.monthly_budget.is_none());
     }
 
     #[test]
@@ -241,5 +270,68 @@ mod tests {
         .unwrap();
         let after_del = del.apply(&after_add).unwrap().unwrap();
         assert!(after_del.subscriptions.is_empty());
+    }
+
+    #[test]
+    fn ledger_changes_apply_and_validate_amount() {
+        let store = StoreData {
+            revision: 4,
+            ..Default::default()
+        };
+        let add: StoreChanges = serde_json::from_value(json!({
+            "revision": 4,
+            "tasks": [],
+            "lists": [],
+            "ledger": [{
+                "id": "l-1",
+                "type": "expense",
+                "amount": 35.5,
+                "currency": "CNY",
+                "category": "food",
+                "title": "午饭",
+                "date": "2027-01-03",
+                "notes": "",
+                "createdAt": 999
+            }],
+            "deleteTasks": [],
+            "deleteLists": []
+        }))
+        .unwrap();
+        let after_add = add.apply(&store).unwrap().unwrap();
+        assert_eq!(after_add.ledger.len(), 1);
+        assert_eq!(after_add.ledger[0].title, "午饭");
+        assert_eq!(after_add.ledger[0].amount, 35.5);
+
+        let bad_amount: StoreChanges = serde_json::from_value(json!({
+            "revision": 4,
+            "tasks": [],
+            "lists": [],
+            "ledger": [{
+                "id": "l-bad",
+                "type": "expense",
+                "amount": -10.0,
+                "currency": "CNY",
+                "category": "food",
+                "title": "无效",
+                "date": "2027-01-03",
+                "createdAt": 1
+            }],
+            "deleteTasks": [],
+            "deleteLists": []
+        }))
+        .unwrap();
+        assert!(bad_amount.apply(&store).is_err());
+
+        let del: StoreChanges = serde_json::from_value(json!({
+            "revision": 4,
+            "tasks": [],
+            "lists": [],
+            "deleteTasks": [],
+            "deleteLists": [],
+            "deleteLedger": ["l-1"]
+        }))
+        .unwrap();
+        let after_del = del.apply(&after_add).unwrap().unwrap();
+        assert!(after_del.ledger.is_empty());
     }
 }
