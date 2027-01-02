@@ -10,6 +10,7 @@ import { BellRing, RotateCcw, X } from "lucide-react";
 import { ListModal } from "./components/ListModal";
 import { SettingsPopover } from "./components/SettingsPopover";
 import { Sidebar } from "./components/Sidebar";
+import { SubscriptionView } from "./components/SubscriptionView";
 import { TaskListView } from "./components/TaskListView";
 import { TitleBarControls } from "./components/TitleBarControls";
 import { WidgetView } from "./components/WidgetView";
@@ -47,6 +48,14 @@ export function App() {
     switchViewMode,
     switchPinMode,
     changeGlobalShortcut,
+    addSubscription,
+    updateSubscription,
+    deleteSubscription,
+    toggleSubscriptionStatus,
+    renewSubscription,
+    syncSubscriptionToTask,
+    importSubscriptions,
+    updateExchangeRates,
   } = useRemindersStore();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -70,6 +79,11 @@ export function App() {
   }
 
   const { lists, tasks } = store;
+  const subscriptions = store.subscriptions ?? [];
+  const isSubscriptionsView =
+    !searchQuery.trim() &&
+    selection.type === "smart" &&
+    selection.id === "subscriptions";
   const settings = extra ? { ...store.settings, viewMode: "widget" as const,
     pinMode: desktop.widgetPin, opacity: desktop.widgetOpacity } : store.settings;
   const applyPin = extra ? desktop.setWidgetPin : switchPinMode;
@@ -149,6 +163,19 @@ export function App() {
             else if (api.isTauriEnv()) desktop.createWidget("countdown");
             else { look.chooseLayout("countdown"); switchViewMode("widget"); }
           }}
+          subscriptionsActive={isSubscriptionsView && !(widget && layout === "countdown")}
+          subscriptionsDueSoon={counts.subscriptionsDueSoon}
+          onToggleSubscriptions={() => {
+            setSearchQuery("");
+            if (widget && layout === "countdown") {
+              look.toggleCountdown();
+              setSelection({ type: "smart", id: "subscriptions" });
+            } else if (selection.type === "smart" && selection.id === "subscriptions") {
+              setSelection({ type: "smart", id: "today" });
+            } else {
+              setSelection({ type: "smart", id: "subscriptions" });
+            }
+          }}
           title={settings.viewMode === "full" ? "DeskReminders" : undefined}
         />
 
@@ -160,6 +187,25 @@ export function App() {
             onAddTask={addTask} onToggleComplete={toggleTaskComplete}
             onUpdateTask={updateTask} onDeleteTask={deleteTask}
             onSkipTask={skipTask} onSnooze={snooze}
+          />
+        ) : widget && isSubscriptionsView ? (
+          <SubscriptionView
+            subscriptions={subscriptions}
+            tasks={tasks}
+            exchangeRates={settings.exchangeRates}
+            exchangeRatesUpdatedAt={settings.exchangeRatesUpdatedAt}
+            clock={clock}
+            isDark={isDark}
+            compact
+            onAddSubscription={addSubscription}
+            onUpdateSubscription={updateSubscription}
+            onDeleteSubscription={deleteSubscription}
+            onToggleSubscriptionStatus={toggleSubscriptionStatus}
+            onRenewSubscription={renewSubscription}
+            onSyncSubscriptionToTask={syncSubscriptionToTask}
+            onImportSubscriptions={importSubscriptions}
+            onUpdateExchangeRates={updateExchangeRates}
+            onShowBanner={showBanner}
           />
         ) : widget ? (
           <WidgetView
@@ -207,30 +253,50 @@ export function App() {
               onDropTaskToList={moveTaskToList}
             />
 
-            <TaskListView
-              lists={lists}
-              tasks={tasks}
-              selection={selection}
-              selectedDate={selectedDate}
-              onSelectDate={setSelectedDate}
-              taskCountByDate={counts.byDate}
-              searchQuery={searchQuery}
-              showCompleted={settings.showCompleted}
-              onToggleShowCompleted={() =>
-                updateSettings({ showCompleted: !settings.showCompleted })
-              }
-              onClearCompleted={clearCompletedTasks}
-              isDark={isDark}
-              pendingCompleteIds={pendingCompleteIds}
-              onAddTask={addTask}
-              onToggleComplete={toggleTaskComplete}
-              onUpdateTask={updateTask}
-              onDeleteTask={deleteTask}
-              clock={clock}
-              onSnooze={snooze}
-              onSkipTask={skipTask}
-              onReorderTasks={reorderTasks}
-            />
+            {isSubscriptionsView ? (
+              <SubscriptionView
+                subscriptions={subscriptions}
+                tasks={tasks}
+                exchangeRates={settings.exchangeRates}
+                exchangeRatesUpdatedAt={settings.exchangeRatesUpdatedAt}
+                clock={clock}
+                isDark={isDark}
+                onAddSubscription={addSubscription}
+                onUpdateSubscription={updateSubscription}
+                onDeleteSubscription={deleteSubscription}
+                onToggleSubscriptionStatus={toggleSubscriptionStatus}
+                onRenewSubscription={renewSubscription}
+                onSyncSubscriptionToTask={syncSubscriptionToTask}
+                onImportSubscriptions={importSubscriptions}
+                onUpdateExchangeRates={updateExchangeRates}
+                onShowBanner={showBanner}
+              />
+            ) : (
+              <TaskListView
+                lists={lists}
+                tasks={tasks}
+                selection={selection}
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
+                taskCountByDate={counts.byDate}
+                searchQuery={searchQuery}
+                showCompleted={settings.showCompleted}
+                onToggleShowCompleted={() =>
+                  updateSettings({ showCompleted: !settings.showCompleted })
+                }
+                onClearCompleted={clearCompletedTasks}
+                isDark={isDark}
+                pendingCompleteIds={pendingCompleteIds}
+                onAddTask={addTask}
+                onToggleComplete={toggleTaskComplete}
+                onUpdateTask={updateTask}
+                onDeleteTask={deleteTask}
+                clock={clock}
+                onSnooze={snooze}
+                onSkipTask={skipTask}
+                onReorderTasks={reorderTasks}
+              />
+            )}
           </div>
         )}
 

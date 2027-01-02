@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getTodayISO,
+  parseISODate,
 } from "../lib/dateUtils";
 import { playCompleteChime, playReminderBell } from "../lib/sound";
 import { completeTask, reopenTask } from "../lib/repeat";
 import { StoreSync } from "../lib/storeSync";
+import {
+  advanceBillingDate,
+  buildSubscriptionTaskPayload,
+  daysUntilBilling,
+  formatMoney,
+  resolveExchangeRates,
+  spentOriginal,
+  subscriptionTaskSourceKey,
+} from "../lib/subscriptions";
 import * as api from "../lib/tauriApi";
+import type { SubscriptionDraft } from "../components/SubscriptionModal";
 import type {
   ActiveSelection,
   AppSettings,
@@ -13,6 +24,8 @@ import type {
   ReminderList,
   ReminderTask,
   StoreData,
+  Subscription,
+  SubscriptionStatus,
   ViewMode,
 } from "../types/todo";
 
@@ -44,6 +57,7 @@ function createFallbackStore(): StoreData {
         notified: false,
       },
     ],
+    subscriptions: [],
     settings: {
       viewMode: "widget",
       pinMode: "normal",
@@ -242,6 +256,8 @@ export function useRemindersStore() {
         all: 0,
         flagged: 0,
         completed: 0,
+        subscriptions: 0,
+        subscriptionsDueSoon: 0,
         byList: {} as Record<string, number>,
         byDate: {} as Record<string, number>,
       };
@@ -251,6 +267,8 @@ export function useRemindersStore() {
     let all = 0;
     let flagged = 0;
     let completed = 0;
+    let subscriptions = 0;
+    let subscriptionsDueSoon = 0;
     const byList: Record<string, number> = {};
     const byDate: Record<string, number> = {};
 
@@ -269,7 +287,26 @@ export function useRemindersStore() {
       if (task.flagged) flagged += 1;
     }
 
-    return { today, scheduled, all, flagged, completed, byList, byDate };
+    for (const sub of store.subscriptions ?? []) {
+      if (sub.status !== "active") continue;
+      subscriptions += 1;
+      const days = daysUntilBilling(sub.nextBillingDate, clock);
+      if (days <= Math.max(7, sub.remindDaysBefore)) {
+        subscriptionsDueSoon += 1;
+      }
+    }
+
+    return {
+      today,
+      scheduled,
+      all,
+      flagged,
+      completed,
+      subscriptions,
+      subscriptionsDueSoon,
+      byList,
+      byDate,
+    };
   }, [store, clock]);
 
   // Add task
@@ -593,6 +630,231 @@ export function useRemindersStore() {
     persistStore(prev => completeTask(prev, id, at, true));
   }, [persistStore]);
 
+  // Helper: create or update the ReminderTask linked to a subscription
+  const upsertSubscriptionTask = (prev: StoreData, sub: Subscription): ReminderTask[] => {
+    const rates = resolveExchangeRates(prev.settings.exchangeRates);
+    const payload = buildSubscriptionTaskPayload(sub, rates);
+    const existing = prev.tasks.find(
+      (t) => !t.completed && t.sourceKey === payload.sourceKey
+    );
+    if (existing) {
+      return prev.tasks.map((t) =>
+        t.id === existing.id
+          ? {
+              ...t,
+              title: payload.title,
+              notes: payload.notes,
+              dueDate: payload.dueDate,
+              dueTime: payload.dueTime,
+              advanceMinutes: payload.advanceMinutes,
+              advanceSent: [],
+              flagged: payload.flagged,
+              notified: false,
+              snoozeUntil: null,
+            }
+          : t
+      );
+    }
+    const minOrder = prev.tasks.reduce((acc, t) => Math.min(acc, t.order), 0);
+    const newTask: ReminderTask = {
+      id: crypto.randomUUID(),
+      listId: prev.lists[0]?.id || "inbox",
+      title: payload.title,
+      notes: payload.notes,
+      completed: false,
+      completedAt: null,
+      dueDate: payload.dueDate,
+      dueTime: payload.dueTime,
+      advanceMinutes: payload.advanceMinutes,
+      advanceSent: [],
+      flagged: payload.flagged,
+      priority: 1,
+      order: minOrder - 1,
+      createdAt: Date.now(),
+      notified: false,
+      sourceKey: payload.sourceKey,
+    };
+    return [newTask, ...prev.tasks];
+  };
+
+  const addSubscription = useCallback(
+    (draft: SubscriptionDraft) => {
+      const id = crypto.randomUUID();
+      const anchor = parseISODate(draft.nextBillingDate).getDate();
+      const newSub: Subscription = {
+        id,
+        name: draft.name,
+        price: draft.price,
+        currency: draft.currency,
+        cycle: draft.cycle,
+        nextBillingDate: draft.nextBillingDate,
+        billingAnchorDay: anchor,
+        category: draft.category,
+        color: draft.color,
+        autoRenew: draft.autoRenew,
+        remindDaysBefore: draft.remindDaysBefore,
+        status: draft.status,
+        totalSpent: draft.totalSpent,
+        billingCount: draft.billingCount,
+        notes: draft.notes,
+        createdAt: Date.now(),
+      };
+      persistStore((prev) => {
+        const nextSubs = [newSub, ...(prev.subscriptions ?? [])];
+        const nextTasks =
+          draft.syncToTask && newSub.status === "active"
+            ? upsertSubscriptionTask(prev, newSub)
+            : prev.tasks;
+        return { ...prev, subscriptions: nextSubs, tasks: nextTasks };
+      });
+      showBanner(
+        draft.syncToTask && newSub.status === "active"
+          ? `已添加「${newSub.name}」并同步待办提醒`
+          : `已添加订阅「${newSub.name}」`
+      );
+    },
+    [persistStore, showBanner]
+  );
+
+  const updateSubscription = useCallback(
+    (id: string, draft: SubscriptionDraft) => {
+      persistStore((prev) => {
+        let updated: Subscription | null = null;
+        const nextSubs = (prev.subscriptions ?? []).map((s) => {
+          if (s.id !== id) return s;
+          const dateChanged = s.nextBillingDate !== draft.nextBillingDate;
+          updated = {
+            ...s,
+            name: draft.name,
+            price: draft.price,
+            currency: draft.currency,
+            cycle: draft.cycle,
+            nextBillingDate: draft.nextBillingDate,
+            billingAnchorDay: dateChanged
+              ? parseISODate(draft.nextBillingDate).getDate()
+              : s.billingAnchorDay ?? parseISODate(draft.nextBillingDate).getDate(),
+            category: draft.category,
+            color: draft.color,
+            autoRenew: draft.autoRenew,
+            remindDaysBefore: draft.remindDaysBefore,
+            status: draft.status,
+            totalSpent: draft.totalSpent,
+            billingCount: draft.billingCount,
+            notes: draft.notes,
+          };
+          return updated;
+        });
+        if (!updated) return prev;
+        const nextTasks =
+          draft.syncToTask && (updated as Subscription).status === "active"
+            ? upsertSubscriptionTask(prev, updated)
+            : prev.tasks;
+        return { ...prev, subscriptions: nextSubs, tasks: nextTasks };
+      });
+      showBanner(`已更新「${draft.name}」`);
+    },
+    [persistStore, showBanner]
+  );
+
+  const deleteSubscription = useCallback(
+    (id: string) => {
+      persistStore((prev) => ({
+        ...prev,
+        subscriptions: (prev.subscriptions ?? []).filter((s) => s.id !== id),
+      }));
+      showBanner("已删除订阅记录");
+    },
+    [persistStore, showBanner]
+  );
+
+  const toggleSubscriptionStatus = useCallback(
+    (id: string, status: SubscriptionStatus) => {
+      persistStore((prev) => ({
+        ...prev,
+        subscriptions: (prev.subscriptions ?? []).map((s) =>
+          s.id === id ? { ...s, status } : s
+        ),
+      }));
+      showBanner(status === "active" ? "订阅已恢复生效" : "订阅已暂停");
+    },
+    [persistStore, showBanner]
+  );
+
+  const renewSubscription = useCallback(
+    (id: string) => {
+      let bannerMsg = "";
+      persistStore((prev) => {
+        const target = (prev.subscriptions ?? []).find((s) => s.id === id);
+        if (!target) return prev;
+        const { nextBillingDate, billingAnchorDay } = advanceBillingDate(target);
+        const nextSpent = Math.round((spentOriginal(target) + target.price) * 100) / 100;
+        const nextCount = Math.max(0, Math.round(target.billingCount ?? 0)) + 1;
+        const updated: Subscription = {
+          ...target,
+          nextBillingDate,
+          billingAnchorDay,
+          totalSpent: nextSpent,
+          billingCount: nextCount,
+        };
+        bannerMsg = `「${target.name}」已计入支出 ${formatMoney(target.price, target.currency)}，下次扣费 ${nextBillingDate}`;
+        const nextSubs = (prev.subscriptions ?? []).map((s) =>
+          s.id === id ? updated : s
+        );
+        const key = subscriptionTaskSourceKey(id);
+        const hasLinked = prev.tasks.some((t) => !t.completed && t.sourceKey === key);
+        const nextTasks = hasLinked ? upsertSubscriptionTask(prev, updated) : prev.tasks;
+        return { ...prev, subscriptions: nextSubs, tasks: nextTasks };
+      });
+      if (bannerMsg) showBanner(bannerMsg);
+    },
+    [persistStore, showBanner]
+  );
+
+  const syncSubscriptionToTask = useCallback(
+    (sub: Subscription) => {
+      persistStore((prev) => ({
+        ...prev,
+        tasks: upsertSubscriptionTask(prev, sub),
+      }));
+      showBanner(`已将「${sub.name}」同步到待办提醒`);
+    },
+    [persistStore, showBanner]
+  );
+
+  const importSubscriptions = useCallback(
+    (incoming: Subscription[], incomingRates?: Record<string, number>) => {
+      persistStore((prev) => {
+        const existing = prev.subscriptions ?? [];
+        const map = new Map(existing.map((s) => [s.id, s]));
+        for (const sub of incoming) {
+          map.set(sub.id, sub);
+        }
+        const nextSettings = incomingRates
+          ? {
+              ...prev.settings,
+              exchangeRates: { ...(prev.settings.exchangeRates ?? {}), ...incomingRates },
+            }
+          : prev.settings;
+        return {
+          ...prev,
+          subscriptions: [...map.values()],
+          settings: nextSettings,
+        };
+      });
+    },
+    [persistStore]
+  );
+
+  const updateExchangeRates = useCallback(
+    (exchangeRates: Record<string, number>, updatedAt?: number | null) => {
+      updateSettings({
+        exchangeRates,
+        exchangeRatesUpdatedAt: updatedAt !== undefined ? updatedAt : Date.now(),
+      });
+    },
+    [updateSettings]
+  );
+
   const reminder = reminders.map(id => store?.tasks.find(t => t.id === id && !t.completed && t.notified)).find(Boolean);
   const dismissReminder = () => setReminders(ids => ids.filter(id => id !== reminder?.id));
   const snooze = (taskId: string, minutes: number) => {
@@ -637,5 +899,13 @@ export function useRemindersStore() {
     switchViewMode,
     switchPinMode,
     changeGlobalShortcut,
+    addSubscription,
+    updateSubscription,
+    deleteSubscription,
+    toggleSubscriptionStatus,
+    renewSubscription,
+    syncSubscriptionToTask,
+    importSubscriptions,
+    updateExchangeRates,
   };
 }

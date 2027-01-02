@@ -4,6 +4,7 @@ import {
   CalendarClock,
   CalendarDays,
   CheckCircle2,
+  CreditCard,
   Flag,
   Inbox,
   Pencil,
@@ -26,6 +27,8 @@ interface SidebarProps {
     all: number;
     flagged: number;
     completed: number;
+    subscriptions: number;
+    subscriptionsDueSoon: number;
     byList: Record<string, number>;
     byDate: Record<string, number>;
   };
@@ -296,6 +299,62 @@ export function Sidebar({
             </span>
             <span className="text-[12px] opacity-75 tabular-nums">
               {counts.completed}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSearchChange("");
+              onSelect({ type: "smart", id: "subscriptions" });
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors cursor-pointer ${
+              !searchQuery &&
+              selection.type === "smart" &&
+              selection.id === "subscriptions"
+                ? "bg-[#AF52DE] text-white shadow-sm"
+                : isDark
+                ? "text-zinc-300 hover:bg-white/8"
+                : "text-zinc-700 hover:bg-black/[0.05]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "subscriptions"
+                      ? "#FFFFFF"
+                      : "#AF52DE",
+                  color:
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "subscriptions"
+                      ? "#AF52DE"
+                      : "#FFFFFF",
+                }}
+              >
+                <CreditCard size={13} strokeWidth={2.3} />
+              </span>
+              <span className="truncate">订阅雷达</span>
+              {counts.subscriptionsDueSoon > 0 && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-md tabular-nums shrink-0 font-semibold ${
+                    !searchQuery &&
+                    selection.type === "smart" &&
+                    selection.id === "subscriptions"
+                      ? "bg-white/22 text-white"
+                      : "bg-[#FF9500]/18 text-[#FF9500]"
+                  }`}
+                >
+                  {counts.subscriptionsDueSoon}将扣
+                </span>
+              )}
+            </span>
+            <span className="text-[12px] opacity-75 tabular-nums">
+              {counts.subscriptions}
             </span>
           </button>
         </div>

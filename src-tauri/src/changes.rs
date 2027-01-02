@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, ReminderList, ReminderTask, StoreData};
+use crate::models::{AppSettings, ReminderList, ReminderTask, StoreData, Subscription};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -8,8 +8,12 @@ pub struct StoreChanges {
     pub revision: u64,
     tasks: Vec<ReminderTask>,
     lists: Vec<ReminderList>,
+    #[serde(default)]
+    subscriptions: Vec<Subscription>,
     delete_tasks: Vec<String>,
     delete_lists: Vec<String>,
+    #[serde(default)]
+    delete_subscriptions: Vec<String>,
     settings: Option<AppSettings>,
 }
 
@@ -22,13 +26,29 @@ impl StoreChanges {
         let mut next = current.clone();
         let removed_tasks: HashSet<_> = self.delete_tasks.into_iter().collect();
         let removed_lists: HashSet<_> = self.delete_lists.into_iter().collect();
+        let removed_subscriptions: HashSet<_> = self.delete_subscriptions.into_iter().collect();
         next.tasks.retain(|task| !removed_tasks.contains(&task.id));
         next.lists.retain(|list| !removed_lists.contains(&list.id));
+        next.subscriptions
+            .retain(|sub| !removed_subscriptions.contains(&sub.id));
         for list in self.lists {
             if let Some(old) = next.lists.iter_mut().find(|l| l.id == list.id) {
                 *old = list;
             } else {
                 next.lists.push(list);
+            }
+        }
+        for sub in self.subscriptions {
+            if !sub.price.is_finite() || sub.price < 0.0 {
+                return Err("订阅价格无效".into());
+            }
+            if !sub.total_spent.is_finite() || sub.total_spent < 0.0 {
+                return Err("累计已支出金额无效".into());
+            }
+            if let Some(old) = next.subscriptions.iter_mut().find(|s| s.id == sub.id) {
+                *old = sub;
+            } else {
+                next.subscriptions.push(sub);
             }
         }
         let mut indexes: std::collections::HashMap<_, _> = next
@@ -52,6 +72,13 @@ impl StoreChanges {
             return Err("目标清单已删除，请重新选择清单".into());
         }
         if let Some(settings) = self.settings {
+            if settings
+                .exchange_rates
+                .values()
+                .any(|rate| !rate.is_finite() || *rate <= 0.0)
+            {
+                return Err("汇率必须为正数".into());
+            }
             next.settings = settings;
         }
         Ok(Some(next))
@@ -93,6 +120,11 @@ mod tests {
     fn legacy_store_loads_without_new_fields() {
         let mut old = serde_json::to_value(StoreData::default()).unwrap();
         old.as_object_mut().unwrap().remove("revision");
+        old.as_object_mut().unwrap().remove("subscriptions");
+        old["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("exchangeRates");
         for t in old["tasks"].as_array_mut().unwrap() {
             for key in [
                 "repeat",
@@ -111,5 +143,103 @@ mod tests {
         assert!(parsed.tasks[0].steps.is_empty());
         assert!(parsed.tasks[0].advance_minutes.is_empty());
         assert!(parsed.tasks[0].advance_sent.is_empty());
+        assert!(parsed.subscriptions.is_empty());
+        assert!(parsed.settings.exchange_rates.is_empty());
+        assert!(parsed.settings.exchange_rates_updated_at.is_none());
+    }
+
+    #[test]
+    fn subscription_changes_apply_and_validate_price_and_rates() {
+        let store = StoreData {
+            revision: 3,
+            ..Default::default()
+        };
+        let add: StoreChanges = serde_json::from_value(json!({
+            "revision": 3,
+            "tasks": [],
+            "lists": [],
+            "subscriptions": [{
+                "id": "sub-1",
+                "name": "ChatGPT Plus",
+                "price": 20.0,
+                "currency": "USD",
+                "cycle": "monthly",
+                "nextBillingDate": "2027-01-15",
+                "billingAnchorDay": 15,
+                "category": "ai",
+                "color": "#10A37F",
+                "autoRenew": true,
+                "remindDaysBefore": 3,
+                "status": "active",
+                "totalSpent": 60.0,
+                "billingCount": 3,
+                "notes": "",
+                "createdAt": 123456
+            }],
+            "deleteTasks": [],
+            "deleteLists": [],
+            "deleteSubscriptions": []
+        }))
+        .unwrap();
+        let after_add = add.apply(&store).unwrap().unwrap();
+        assert_eq!(after_add.subscriptions.len(), 1);
+        assert_eq!(after_add.subscriptions[0].name, "ChatGPT Plus");
+        assert_eq!(after_add.subscriptions[0].total_spent, 60.0);
+        assert_eq!(after_add.subscriptions[0].billing_count, 3);
+
+        let invalid_spent: StoreChanges = serde_json::from_value(json!({
+            "revision": 3,
+            "tasks": [],
+            "lists": [],
+            "subscriptions": [{
+                "id": "sub-bad-spent",
+                "name": "BadSpent",
+                "price": 10.0,
+                "totalSpent": -5.0,
+                "currency": "CNY",
+                "cycle": "monthly",
+                "nextBillingDate": "2027-01-15",
+                "category": "other",
+                "color": "#71717A",
+                "createdAt": 1
+            }],
+            "deleteTasks": [],
+            "deleteLists": []
+        }))
+        .unwrap();
+        assert!(invalid_spent.apply(&store).is_err());
+
+        let invalid_price: StoreChanges = serde_json::from_value(json!({
+            "revision": 3,
+            "tasks": [],
+            "lists": [],
+            "subscriptions": [{
+                "id": "sub-bad",
+                "name": "Bad",
+                "price": -1.0,
+                "currency": "CNY",
+                "cycle": "monthly",
+                "nextBillingDate": "2027-01-15",
+                "category": "other",
+                "color": "#71717A",
+                "createdAt": 1
+            }],
+            "deleteTasks": [],
+            "deleteLists": []
+        }))
+        .unwrap();
+        assert!(invalid_price.apply(&store).is_err());
+
+        let del: StoreChanges = serde_json::from_value(json!({
+            "revision": 3,
+            "tasks": [],
+            "lists": [],
+            "deleteTasks": [],
+            "deleteLists": [],
+            "deleteSubscriptions": ["sub-1"]
+        }))
+        .unwrap();
+        let after_del = del.apply(&after_add).unwrap().unwrap();
+        assert!(after_del.subscriptions.is_empty());
     }
 }

@@ -14,10 +14,13 @@ function delta<T extends { id: string }>(before: T[], after: T[]) {
 export function changesBetween(base: StoreData, next: StoreData) {
   const tasks = delta(base.tasks, next.tasks);
   const lists = delta(base.lists, next.lists);
+  const subscriptions = delta(base.subscriptions ?? [], next.subscriptions ?? []);
   return {
     revision: base.revision ?? 0,
     tasks: tasks.changed, lists: lists.changed,
+    subscriptions: subscriptions.changed,
     deleteTasks: tasks.deleted, deleteLists: lists.deleted,
+    deleteSubscriptions: subscriptions.deleted,
     settings: base.settings === next.settings ? undefined : next.settings,
   };
 }

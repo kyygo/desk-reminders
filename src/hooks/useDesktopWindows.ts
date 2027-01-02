@@ -61,7 +61,7 @@ function saveProfile(key: string, patch: Profile): boolean {
 function validSelection(value: ActiveSelection | undefined, store: StoreData) {
   if (value?.type === "list") return store.lists.some((list) => list.id === value.id);
   return value?.type === "smart" &&
-    ["today", "calendar", "scheduled", "all", "flagged", "completed"].includes(value.id);
+    ["today", "calendar", "scheduled", "subscriptions", "all", "flagged", "completed"].includes(value.id);
 }
 
 // Query actual windows, not saved profiles. Hidden, minimized and stale

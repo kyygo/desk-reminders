@@ -1,4 +1,5 @@
 import {
+  CreditCard,
   Hourglass,
   LockKeyhole,
   Layers,
@@ -25,6 +26,9 @@ interface TitleBarControlsProps {
   onUnlock: () => void;
   countdown: boolean;
   onCountdown: () => void;
+  subscriptionsActive: boolean;
+  subscriptionsDueSoon: number;
+  onToggleSubscriptions: () => void;
   onCloseWidget?: () => void;
   title?: string;
 }
@@ -60,6 +64,7 @@ export function TitleBarControls({
   onQuickAdd,
   settingsOpen,
   title, onCloseWidget, locked, onUnlock, countdown, onCountdown,
+  subscriptionsActive, subscriptionsDueSoon, onToggleSubscriptions,
 }: TitleBarControlsProps) {
   const pinMeta = PIN_META[pinMode];
 
@@ -123,6 +128,23 @@ export function TitleBarControls({
 
       {/* Right: Compact Action Controls */}
       <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onToggleSubscriptions}
+          title={subscriptionsActive ? "返回待办列表" : "打开订阅与续费雷达"}
+          aria-pressed={subscriptionsActive}
+          className="relative size-6 rounded-lg grid place-items-center cursor-pointer hover:bg-zinc-500/15"
+          style={
+            subscriptionsActive
+              ? { color: "#AF52DE", background: "rgba(175, 82, 222, 0.14)" }
+              : undefined
+          }
+        >
+          <CreditCard size={14} strokeWidth={2} />
+          {!subscriptionsActive && subscriptionsDueSoon > 0 && (
+            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#FF9500]" />
+          )}
+        </button>
         <button type="button" onClick={onCountdown}
           title={viewMode === "full" && api.isTauriEnv() ? "新建独立 DDL 倒计时" : countdown ? "返回待办列表" : "切换到 DDL 倒计时"}
           aria-pressed={countdown}

@@ -1,5 +1,6 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +68,44 @@ pub struct ReminderTask {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    pub price: f64,
+    pub currency: String,
+    pub cycle: String,
+    pub next_billing_date: String,
+    #[serde(default)]
+    pub billing_anchor_day: Option<u8>,
+    pub category: String,
+    pub color: String,
+    #[serde(default = "default_true")]
+    pub auto_renew: bool,
+    #[serde(default)]
+    pub remind_days_before: u32,
+    #[serde(default = "default_active_status")]
+    pub status: String,
+    #[serde(default)]
+    pub total_spent: f64,
+    #[serde(default)]
+    pub billing_count: u32,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub created_at: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_active_status() -> String {
+    "active".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowBounds {
     pub width: f64,
     pub height: f64,
@@ -86,6 +125,10 @@ pub struct AppSettings {
     pub full_bounds: WindowBounds,
     #[serde(default)]
     pub pill_order: Vec<String>,
+    #[serde(default)]
+    pub exchange_rates: HashMap<String, f64>,
+    #[serde(default)]
+    pub exchange_rates_updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +138,8 @@ pub struct StoreData {
     pub revision: u64,
     pub lists: Vec<ReminderList>,
     pub tasks: Vec<ReminderTask>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
     pub settings: AppSettings,
 }
 
@@ -117,6 +162,8 @@ impl Default for AppSettings {
                 height: 590.0,
             },
             pill_order: Vec::new(),
+            exchange_rates: HashMap::new(),
+            exchange_rates_updated_at: None,
         }
     }
 }
@@ -249,6 +296,7 @@ impl Default for StoreData {
                     steps: vec![],
                 },
             ],
+            subscriptions: Vec::new(),
             settings: AppSettings::default(),
         }
     }

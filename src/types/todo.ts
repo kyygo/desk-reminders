@@ -7,9 +7,58 @@ export type SmartFilter =
   | "today"
   | "scheduled"
   | "calendar"
+  | "subscriptions"
   | "all"
   | "flagged"
   | "completed";
+
+export type BillingCycle =
+  | "weekly"
+  | "monthly"
+  | "quarterly"
+  | "semiannual"
+  | "yearly";
+
+export type CurrencyCode =
+  | "CNY"
+  | "USD"
+  | "HKD"
+  | "EUR"
+  | "JPY"
+  | "GBP"
+  | "TWD";
+
+export type SubscriptionCategory =
+  | "ai"
+  | "media"
+  | "cloud"
+  | "software"
+  | "gaming"
+  | "reading"
+  | "life"
+  | "other";
+
+export type SubscriptionStatus = "active" | "paused" | "cancelled";
+
+export interface Subscription {
+  id: string;
+  name: string;
+  price: number;
+  currency: CurrencyCode;
+  cycle: BillingCycle;
+  nextBillingDate: string; // YYYY-MM-DD
+  billingAnchorDay?: number | null;
+  category: SubscriptionCategory;
+  color: string;
+  autoRenew: boolean;
+  remindDaysBefore: number;
+  status: SubscriptionStatus;
+  totalSpent?: number;
+  billingCount?: number;
+  notes: string;
+  url?: string;
+  createdAt: number;
+}
 
 export type ActiveSelection =
   | { type: "smart"; id: SmartFilter }
@@ -63,12 +112,15 @@ export interface AppSettings {
   widgetBounds: WindowBounds;
   fullBounds: WindowBounds;
   pillOrder?: string[];
+  exchangeRates?: Record<string, number>;
+  exchangeRatesUpdatedAt?: number | null;
 }
 
 export interface StoreData {
   revision?: number;
   lists: ReminderList[];
   tasks: ReminderTask[];
+  subscriptions?: Subscription[];
   settings: AppSettings;
 }
 
